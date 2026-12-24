@@ -1,0 +1,6 @@
+{
+  "name": "歲末卡片工坊",
+  "description": "線上耶誕賀卡生成器，提供多款精選底稿、自行上傳圖片、線上賀詞選單、個人化文字排版與手寫/圖片簽名檔，支援高畫質下載與社群分享。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
