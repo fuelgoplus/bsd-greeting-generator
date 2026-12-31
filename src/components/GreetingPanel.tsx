@@ -90,9 +90,9 @@ export const GreetingPanel: React.FC<GreetingPanelProps> = ({
         />
       </div>
 
-      {/* Category Filter Segmented Controls */}
+      {/* Category Filter Segmented Controls (wrap neatly so no label truncates on mobile) */}
       <div
-        className="flex items-center gap-1 overflow-x-auto studio-scroll pb-0.5"
+        className="flex flex-wrap items-center gap-1.5"
         role="tablist"
         aria-label="賀詞分類"
       >

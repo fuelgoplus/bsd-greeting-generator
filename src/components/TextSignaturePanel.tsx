@@ -324,16 +324,21 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
               onChange={(e) => onPatch({ showDateStamp: e.target.checked })}
               className="accent-[#8E1F2A] w-3.5 h-3.5 rounded"
             />
-            顯示底部日期印記
+            顯示節日／日期印記（可自行編輯）
           </label>
           {state.showDateStamp && (
-            <input
-              type="text"
-              value={state.dateStampText}
-              onChange={(e) => onPatch({ dateStampText: e.target.value })}
-              placeholder={state.cardMode === 'new-year-2027' ? 'January 2027' : 'December 2026'}
-              className="w-full px-3 py-1.5 text-base sm:text-xs bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
-            />
+            <div className="space-y-1">
+              <input
+                type="text"
+                value={state.dateStampText}
+                onChange={(e) => onPatch({ dateStampText: e.target.value })}
+                placeholder={state.cardMode === 'new-year-2027' ? 'January 2027' : 'December 2026'}
+                className="w-full px-3 py-1.5 text-base sm:text-xs bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
+              />
+              <p className="text-[11px] text-[#767F79]">
+                此為節日紀念字樣（附深色半透明底墊），可改成任意日期或節日文字。
+              </p>
+            </div>
           )}
         </div>
       </div>

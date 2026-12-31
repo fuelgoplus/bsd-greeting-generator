@@ -587,6 +587,77 @@ export function drawRoundedRect(
   ctx.closePath();
 }
 
+function parseHexToRgb(hex: string): { r: number; g: number; b: number } | null {
+  const cleaned = hex.trim();
+  const match3 = /^#([0-9a-f]{3})$/i.exec(cleaned);
+  if (match3) {
+    const s = match3[1];
+    return {
+      r: parseInt(s[0] + s[0], 16),
+      g: parseInt(s[1] + s[1], 16),
+      b: parseInt(s[2] + s[2], 16),
+    };
+  }
+  const match6 = /^#([0-9a-f]{6})$/i.exec(cleaned);
+  if (match6) {
+    const s = match6[1];
+    return {
+      r: parseInt(s.slice(0, 2), 16),
+      g: parseInt(s.slice(2, 4), 16),
+      b: parseInt(s.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+function srgbToLinear(c: number): number {
+  const v = c / 255;
+  return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(r: number, g: number, b: number): number {
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function wcagContrastRatio(l1: number, l2: number): number {
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** Samples average luminance of a logical canvas region from the actual rendered pixels. */
+function sampleRegionLuminance(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  scale: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): number | null {
+  try {
+    const px = Math.max(0, Math.floor(x * scale));
+    const py = Math.max(0, Math.floor(y * scale));
+    const pw = Math.min(canvas.width - px, Math.max(1, Math.floor(w * scale)));
+    const ph = Math.min(canvas.height - py, Math.max(1, Math.floor(h * scale)));
+    if (pw <= 0 || ph <= 0) return null;
+    const data = ctx.getImageData(px, py, pw, ph).data;
+    const step = Math.max(1, Math.floor(Math.sqrt((pw * ph) / 180)));
+    let lumSum = 0;
+    let count = 0;
+    for (let row = 0; row < ph; row += step) {
+      for (let col = 0; col < pw; col += step) {
+        const idx = (row * pw + col) * 4;
+        lumSum += relativeLuminance(data[idx], data[idx + 1], data[idx + 2]);
+        count++;
+      }
+    }
+    return count > 0 ? lumSum / count : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function renderCardToCanvas(
   canvas: HTMLCanvasElement,
   state: CardState,
@@ -714,7 +785,7 @@ export async function renderCardToCanvas(
 
   const baseUnit = Math.min(logicalW, logicalH);
   const salutationPx = Math.round(baseUnit * 0.036 * (state.salutationSize ?? state.bodySize));
-  const headlinePx = Math.round(baseUnit * 0.068 * state.headlineSize);
+  const rawHeadlinePx = Math.round(baseUnit * 0.068 * state.headlineSize);
   const bodyPx = Math.round(baseUnit * 0.031 * state.bodySize);
   const datePx = Math.round(baseUnit * 0.024);
 
@@ -724,15 +795,39 @@ export async function renderCardToCanvas(
   const contentAnchorX = state.textX * logicalW;
   const contentCenterY = state.textY * logicalH;
 
+  // Auto-shrink headline slightly when a manual single line would awkwardly wrap onto 2 lines
+  let headlinePx = rawHeadlinePx;
+  const trimmedHeadline = state.headline.trim();
+  if (trimmedHeadline) {
+    const manualLines = trimmedHeadline.split('\n').filter((l) => l.trim().length > 0);
+    const minHeadlinePx = Math.max(20, Math.round(rawHeadlinePx * 0.68));
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing =
+        fontPreset.letterSpacing;
+    }
+    while (headlinePx > minHeadlinePx) {
+      ctx.font = `${fontPreset.headlineWeight} ${headlinePx}px ${fontPreset.headlineFamily}`;
+      const longestManual = manualLines.reduce(
+        (maxW, line) => Math.max(maxW, ctx.measureText(line).width),
+        0
+      );
+      if (longestManual <= blockMaxW) break;
+      headlinePx -= 2;
+    }
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0px';
+    }
+  }
+
   // Compute wrapped lines
-  ctx.font = `400 ${salutationPx}px ${fontPreset.bodyFamily}`;
+  ctx.font = `600 ${salutationPx}px ${fontPreset.bodyFamily}`;
   const salutationLines = state.salutation.trim()
     ? wrapMixedText(ctx, state.salutation.trim(), blockMaxW)
     : [];
 
   ctx.font = `${fontPreset.headlineWeight} ${headlinePx}px ${fontPreset.headlineFamily}`;
-  const headlineLines = state.headline.trim()
-    ? wrapMixedText(ctx, state.headline.trim(), blockMaxW)
+  const headlineLines = trimmedHeadline
+    ? wrapMixedText(ctx, trimmedHeadline, blockMaxW)
     : [];
 
   ctx.font = `400 ${bodyPx}px ${fontPreset.bodyFamily}`;
@@ -741,20 +836,20 @@ export async function renderCardToCanvas(
     : [];
 
   // Measure heights
-  const salLineH = salutationPx * 1.5;
+  const salLineH = salutationPx * 1.48;
   const headLineH = headlinePx * 1.28;
   const bodyLineH = bodyPx * state.lineHeight;
 
   const salHeight = salutationLines.length * salLineH;
   const headHeight = headlineLines.length * headLineH;
-  const dividerHeight = headlineLines.length > 0 && bodyLines.length > 0 ? baseUnit * 0.032 : 0;
+  const dividerHeight = headlineLines.length > 0 && bodyLines.length > 0 ? baseUnit * 0.03 : 0;
   const bodyHeight = bodyLines.length * bodyLineH;
-  const gapAfterSal = salutationLines.length > 0 && headlineLines.length > 0 ? baseUnit * 0.018 : 0;
+  const gapAfterSal = salutationLines.length > 0 && headlineLines.length > 0 ? baseUnit * 0.016 : 0;
   const totalTextH = salHeight + gapAfterSal + headHeight + dividerHeight + bodyHeight;
 
   // Determine exact left/right bounds for hit box
   let measuredMaxLineW = Math.min(blockMaxW * 0.55, baseUnit * 0.3);
-  ctx.font = `400 ${salutationPx}px ${fontPreset.bodyFamily}`;
+  ctx.font = `600 ${salutationPx}px ${fontPreset.bodyFamily}`;
   for (const l of salutationLines) measuredMaxLineW = Math.max(measuredMaxLineW, ctx.measureText(l).width);
   ctx.font = `${fontPreset.headlineWeight} ${headlinePx}px ${fontPreset.headlineFamily}`;
   for (const l of headlineLines) measuredMaxLineW = Math.max(measuredMaxLineW, ctx.measureText(l).width);
@@ -776,20 +871,39 @@ export async function renderCardToCanvas(
     drawAnchorX = boxX + measuredMaxLineW + padX;
   }
   const boxW = measuredMaxLineW + padX * 2;
-  const boxY = contentCenterY - totalTextH / 2 - padY;
+  const safeTopEdge = logicalH * 0.04;
+  const rawBoxY = contentCenterY - totalTextH / 2 - padY;
+  const boxY = Math.max(safeTopEdge, rawBoxY);
+  const effectiveTextStartY = boxY + padY;
   const boxH = Math.max(baseUnit * 0.1, totalTextH + padY * 2);
 
-  // Optional frosted readability backdrop behind message
-  if (state.textBackdrop && (salutationLines.length || headlineLines.length || bodyLines.length)) {
+  // Evaluate real-world WCAG AA contrast against the rendered background behind the text block
+  const hasMessageContent =
+    salutationLines.length > 0 || headlineLines.length > 0 || bodyLines.length > 0;
+  const textRgb = parseHexToRgb(state.textColor);
+  const textLum = textRgb ? relativeLuminance(textRgb.r, textRgb.g, textRgb.b) : tpl.isDark ? 0.8 : 0.05;
+  const bgLum = hasMessageContent
+    ? sampleRegionLuminance(canvas, ctx, scale, boxX, boxY, boxW, boxH)
+    : null;
+  const textContrast = bgLum !== null ? wcagContrastRatio(textLum, bgLum) : 10;
+  const needsAutoBackdrop = hasMessageContent && !state.textBackdrop && textContrast < 4.5;
+  const isLightInk = textLum > 0.35;
+
+  // Frosted readability backdrop (user-enabled OR automatic WCAG AA safety net)
+  if (hasMessageContent && (state.textBackdrop || needsAutoBackdrop)) {
     ctx.save();
-    ctx.fillStyle = tpl.isDark
-      ? 'rgba(18, 24, 21, 0.52)'
-      : 'rgba(252, 250, 245, 0.72)';
+    ctx.fillStyle = isLightInk
+      ? needsAutoBackdrop
+        ? 'rgba(14, 20, 26, 0.64)'
+        : 'rgba(18, 24, 21, 0.56)'
+      : needsAutoBackdrop
+      ? 'rgba(252, 250, 245, 0.84)'
+      : 'rgba(252, 250, 245, 0.74)';
     drawRoundedRect(ctx, boxX, boxY, boxW, boxH, Math.min(18, baseUnit * 0.02));
     ctx.fill();
-    ctx.strokeStyle = tpl.isDark
-      ? 'rgba(255, 255, 255, 0.12)'
-      : 'rgba(21, 27, 24, 0.08)';
+    ctx.strokeStyle = isLightInk
+      ? 'rgba(255, 255, 255, 0.14)'
+      : 'rgba(21, 27, 24, 0.10)';
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
@@ -799,13 +913,13 @@ export async function renderCardToCanvas(
   ctx.save();
   ctx.textAlign = state.textAlign;
   ctx.textBaseline = 'top';
-  if (state.textShadow) {
-    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.68)' : 'rgba(255,255,255,0.72)';
-    ctx.shadowBlur = 14;
-    ctx.shadowOffsetY = 2;
+  if (state.textShadow || needsAutoBackdrop) {
+    ctx.shadowColor = isLightInk ? 'rgba(0,0,0,0.72)' : 'rgba(255,255,255,0.78)';
+    ctx.shadowBlur = needsAutoBackdrop ? 10 : 14;
+    ctx.shadowOffsetY = needsAutoBackdrop ? 1 : 2;
   }
 
-  let cursorY = contentCenterY - totalTextH / 2;
+  let cursorY = effectiveTextStartY;
 
   // Salutation (higher opacity & crisp weight for strong legibility)
   if (salutationLines.length > 0) {
@@ -874,21 +988,64 @@ export async function renderCardToCanvas(
 
   ctx.restore();
 
-  // 5. Signature block
+  // 5. Signature block (with safe-zone separation & WCAG AA contrast backing)
   const sigCenterX = state.sigX * logicalW;
-  const sigCenterY = state.sigY * logicalH;
+  let sigCenterY = state.sigY * logicalH;
   const sigScale = state.signature.scale;
   let sigW = baseUnit * 0.28 * sigScale;
   let sigH = baseUnit * 0.1 * sigScale;
 
-  ctx.save();
-  if (state.textShadow) {
-    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.68)' : 'rgba(255,255,255,0.65)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 2;
+  // Estimate signature height early for safe default clearance below text block
+  const estNamePx = Math.round(baseUnit * 0.052 * sigScale);
+  const estSubPx = Math.round(baseUnit * 0.026 * sigScale);
+  const hasTypedSig =
+    state.signature.mode === 'typed' && Boolean(state.signature.typedName.trim());
+  const hasSubSig = hasTypedSig && Boolean(state.signature.typedSubtitle.trim());
+  const estSigH = hasTypedSig
+    ? hasSubSig
+      ? estNamePx + estSubPx * 1.9
+      : estNamePx * 1.45
+    : sigH;
+
+  // Keep signature cleanly below body copy when near the template's default Y (never overrides manual drags)
+  const isNearDefaultSigY = Math.abs(state.sigY - tpl.defaultSigY) < 0.035;
+  if (hasMessageContent && isNearDefaultSigY && state.sigY >= state.textY) {
+    const minClearY = boxY + boxH + baseUnit * 0.022 + estSigH / 2;
+    const maxSafeY = state.showDateStamp ? logicalH * 0.82 : logicalH * 0.91;
+    if (sigCenterY < minClearY && minClearY <= maxSafeY) {
+      sigCenterY = minClearY;
+    }
   }
 
+  ctx.save();
   const sigColor = state.signature.tintColor || state.textColor;
+  const sigRgb = parseHexToRgb(sigColor);
+  const sigLum = sigRgb ? relativeLuminance(sigRgb.r, sigRgb.g, sigRgb.b) : isLightInk ? 0.8 : 0.05;
+  const sigIsLight = sigLum > 0.35;
+
+  const sigSampleW = sigW * 1.1;
+  const sigSampleH = estSigH * 1.05;
+  const sigBgLum =
+    hasTypedSig || (state.signature.mode === 'image' && state.signature.uploadedDataUrl)
+      ? sampleRegionLuminance(
+          canvas,
+          ctx,
+          scale,
+          sigCenterX - sigSampleW / 2,
+          sigCenterY - sigSampleH / 2,
+          sigSampleW,
+          sigSampleH
+        )
+      : null;
+  const sigContrast = sigBgLum !== null ? wcagContrastRatio(sigLum, sigBgLum) : 10;
+  const needsSigBacking =
+    hasTypedSig && sigContrast < 4.5;
+
+  if (state.textShadow || needsSigBacking) {
+    ctx.shadowColor = sigIsLight ? 'rgba(0,0,0,0.72)' : 'rgba(255,255,255,0.78)';
+    ctx.shadowBlur = needsSigBacking ? 10 : 12;
+    ctx.shadowOffsetY = needsSigBacking ? 1 : 2;
+  }
 
   if (state.signature.mode === 'image' && state.signature.uploadedDataUrl) {
     try {
@@ -907,25 +1064,50 @@ export async function renderCardToCanvas(
     } catch {
       // ignore
     }
-  } else if (state.signature.typedName.trim()) {
-    const namePx = Math.round(baseUnit * 0.052 * sigScale);
-    const subPx = Math.round(baseUnit * 0.026 * sigScale);
+  } else if (hasTypedSig) {
+    const namePx = estNamePx;
+    const subPx = estSubPx;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
     ctx.font = `700 ${namePx}px ${fontPreset.sigFamily}`;
     const nameW = ctx.measureText(state.signature.typedName.trim()).width;
-    ctx.fillStyle = sigColor;
+    let subW = 0;
+    if (hasSubSig) {
+      ctx.font = `500 ${subPx}px ${fontPreset.bodyFamily}`;
+      subW = ctx.measureText(state.signature.typedSubtitle.trim()).width;
+    }
 
-    const hasSub = Boolean(state.signature.typedSubtitle.trim());
-    const nameY = hasSub ? sigCenterY - subPx * 0.68 : sigCenterY;
+    sigW = Math.max(baseUnit * 0.18, Math.max(nameW, subW) + baseUnit * 0.04);
+    sigH = estSigH;
+
+    // Auto frosted pill backing when signature contrast dips below WCAG AA 4.5:1
+    if (needsSigBacking) {
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.fillStyle = sigIsLight
+        ? 'rgba(14, 20, 26, 0.64)'
+        : 'rgba(252, 250, 245, 0.84)';
+      drawRoundedRect(
+        ctx,
+        sigCenterX - sigW / 2 - baseUnit * 0.015,
+        sigCenterY - sigH / 2 - baseUnit * 0.008,
+        sigW + baseUnit * 0.03,
+        sigH + baseUnit * 0.016,
+        Math.min(14, baseUnit * 0.018)
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.font = `700 ${namePx}px ${fontPreset.sigFamily}`;
+    ctx.fillStyle = sigColor;
+    const nameY = hasSubSig ? sigCenterY - subPx * 0.68 : sigCenterY;
     ctx.fillText(state.signature.typedName.trim(), sigCenterX, nameY);
 
-    let subW = 0;
-    if (hasSub) {
+    if (hasSubSig) {
       ctx.font = `500 ${subPx}px ${fontPreset.bodyFamily}`;
-      ctx.globalAlpha = 0.92;
-      subW = ctx.measureText(state.signature.typedSubtitle.trim()).width;
+      ctx.globalAlpha = 0.94;
       ctx.fillText(
         state.signature.typedSubtitle.trim(),
         sigCenterX,
@@ -933,12 +1115,9 @@ export async function renderCardToCanvas(
       );
       ctx.globalAlpha = 1;
     }
-
-    sigW = Math.max(baseUnit * 0.18, Math.max(nameW, subW) + baseUnit * 0.04);
-    sigH = hasSub ? namePx + subPx * 1.9 : namePx * 1.45;
   }
 
-  // Optional crisp date stamp positioned safely away from ribbons/ARLITECH logo with translucent backing
+  // Unified high-contrast dark pill date stamp for BOTH Christmas and 2027 New Year cards
   if (state.showDateStamp && state.dateStampText.trim()) {
     const stampLabel = state.dateStampText.trim();
     ctx.save();
@@ -949,8 +1128,8 @@ export async function renderCardToCanvas(
       (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.06em';
     }
     const labelW = ctx.measureText(stampLabel).width;
-    const padX = datePx * 0.72;
-    const padY = datePx * 0.36;
+    const padX = datePx * 0.76;
+    const padY = datePx * 0.38;
     const pillW = labelW + padX * 2;
     const pillH = datePx + padY * 2;
 
@@ -973,30 +1152,18 @@ export async function renderCardToCanvas(
     const clampedX = Math.max(margin + pillW / 2, Math.min(logicalW - margin - pillW / 2, stampX));
     const clampedY = Math.max(margin + pillH / 2, Math.min(logicalH - margin - pillH / 2, stampY));
 
-    const stampTheme = state.customImageUrl
-      ? state.overlayTint === 'light'
-        ? 'light'
-        : 'dark'
-      : tpl.dateStampTheme || (tpl.isDark ? 'dark' : 'light');
-
-    // Translucent rounded backing for guaranteed legibility over any artwork
+    // Unified dark translucent rounded backing + light gold-ivory text (WCAG AAA contrast on all cards)
     ctx.shadowColor = 'transparent';
-    ctx.fillStyle =
-      stampTheme === 'dark'
-        ? 'rgba(10, 15, 22, 0.62)'
-        : 'rgba(252, 250, 245, 0.88)';
+    ctx.fillStyle = 'rgba(14, 19, 26, 0.78)';
     drawRoundedRect(ctx, clampedX - pillW / 2, clampedY - pillH / 2, pillW, pillH, pillH / 2);
     ctx.fill();
 
-    ctx.strokeStyle =
-      stampTheme === 'dark'
-        ? 'rgba(232, 201, 109, 0.55)'
-        : 'rgba(27, 36, 32, 0.22)';
+    ctx.strokeStyle = 'rgba(232, 201, 109, 0.62)';
     ctx.lineWidth = Math.max(1, baseUnit * 0.0014);
     ctx.stroke();
 
-    ctx.fillStyle = stampTheme === 'dark' ? '#F8E7B2' : '#1B2420';
-    ctx.shadowColor = stampTheme === 'dark' ? 'rgba(0,0,0,0.45)' : 'transparent';
+    ctx.fillStyle = '#FAF0CE';
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
     ctx.shadowBlur = 4;
     ctx.globalAlpha = 1;
     ctx.fillText(stampLabel, clampedX, clampedY + 1);

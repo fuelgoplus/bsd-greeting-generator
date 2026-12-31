@@ -2,16 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
-  Check,
   CheckCircle2,
   Languages,
+  Maximize2,
   Move,
   Palette,
-  Plus,
   RotateCcw,
   Trash2,
   Undo2,
-  X,
 } from 'lucide-react';
 import {
   ART_STYLE_OPTIONS,
@@ -20,7 +18,6 @@ import {
   AspectRatioId,
   CardMode,
   CardState,
-  CardTemplate,
   SavedDraft,
   ScriptMode,
 } from '../data/presets';
@@ -31,9 +28,8 @@ interface CardStageProps {
   fontsReady: boolean;
   canUndo: boolean;
   drafts: SavedDraft[];
-  templates: CardTemplate[];
-  hiddenDefaultCount: number;
   isChairmanCard: boolean;
+  switchingMode: boolean;
   onModeChange: (mode: CardMode) => void;
   onGoToShare: () => void;
   onUndo: () => void;
@@ -41,14 +37,11 @@ interface CardStageProps {
   onRatioChange: (ratio: AspectRatioId) => void;
   onArtStyleChange: (style: ArtStyleId) => void;
   onToggleScript: (target: ScriptMode) => void;
-  onSelectTemplate: (template: CardTemplate) => void;
-  onOpenUploadDefault: () => void;
-  onDeleteTemplate: (id: string) => void;
-  onRestoreDefaults: () => void;
   onUpdatePosition: (target: 'text' | 'sig', x: number, y: number) => void;
   onSaveDraft: () => void;
   onLoadDraft: (draft: SavedDraft) => void;
   onDeleteDraft: (id: string) => void;
+  onOpenPreviewModal: () => void;
   onCanvasRendered?: (canvas: HTMLCanvasElement) => void;
 }
 
@@ -63,9 +56,8 @@ export const CardStage: React.FC<CardStageProps> = ({
   fontsReady,
   canUndo,
   drafts,
-  templates,
-  hiddenDefaultCount,
   isChairmanCard,
+  switchingMode,
   onModeChange,
   onGoToShare,
   onUndo,
@@ -73,22 +65,14 @@ export const CardStage: React.FC<CardStageProps> = ({
   onRatioChange,
   onArtStyleChange,
   onToggleScript,
-  onSelectTemplate,
-  onOpenUploadDefault,
-  onDeleteTemplate,
-  onRestoreDefaults,
   onUpdatePosition,
   onSaveDraft,
   onLoadDraft,
   onDeleteDraft,
+  onOpenPreviewModal,
   onCanvasRendered,
 }) => {
   const activeMode: CardMode = state.cardMode || 'christmas';
-  const officialTemplates = templates.filter(
-    (t) => t.group === 'official' && (t.mode || 'christmas') === activeMode
-  );
-  const blankTemplates = officialTemplates.filter((t) => t.officialVariant !== 'chairman');
-  const chairmanTemplates = officialTemplates.filter((t) => t.officialVariant === 'chairman');
   const matRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitBoxesRef = useRef<{ textBox: HitBox; sigBox: HitBox }>({
@@ -109,7 +93,7 @@ export const CardStage: React.FC<CardStageProps> = ({
   const spec = ASPECT_RATIOS[state.aspectRatio];
   const targetRatio = spec.width / spec.height;
 
-  // Strictly compute locked integer canvas dimensions on cold start, container resize, and window resize
+  // Strictly compute locked integer canvas dimensions so the entire card fits cleanly above the fold on desktop and mobile
   useEffect(() => {
     const computeSize = () => {
       const mat = matRef.current;
@@ -119,8 +103,8 @@ export const CardStage: React.FC<CardStageProps> = ({
       const availW = Math.max(180, mat.clientWidth - padX);
       const isDesktop = window.innerWidth >= 1024;
       const maxH = isDesktop
-        ? Math.max(300, window.innerHeight - 315)
-        : Math.max(220, Math.min(window.innerHeight * 0.56, 480));
+        ? Math.max(300, window.innerHeight - 210)
+        : Math.max(220, Math.min(window.innerHeight * 0.48, 390));
       const w = Math.floor(Math.min(availW, maxH * targetRatio));
       const h = Math.floor(w / targetRatio);
       setCanvasBox((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
@@ -146,7 +130,6 @@ export const CardStage: React.FC<CardStageProps> = ({
     if (!canvas) return;
     const token = ++renderTokenRef.current;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    // Keep preview crisp without allocating giant buffers on 4K displays
     const previewScale = Math.min(dpr, 1600 / Math.max(spec.width, spec.height));
 
     renderCardToCanvas(canvas, state, previewScale, {
@@ -157,7 +140,6 @@ export const CardStage: React.FC<CardStageProps> = ({
       if (renderTokenRef.current === token) {
         hitBoxesRef.current = result;
         onCanvasRendered?.(canvas);
-        // Ensure container box recalibrates after async image decode on cold start
         const mat = matRef.current;
         if (mat) {
           const styles = window.getComputedStyle(mat);
@@ -166,15 +148,25 @@ export const CardStage: React.FC<CardStageProps> = ({
           const availW = Math.max(180, mat.clientWidth - padX);
           const isDesktop = window.innerWidth >= 1024;
           const maxH = isDesktop
-            ? Math.max(300, window.innerHeight - 315)
-            : Math.max(220, Math.min(window.innerHeight * 0.56, 480));
+            ? Math.max(300, window.innerHeight - 210)
+            : Math.max(220, Math.min(window.innerHeight * 0.48, 390));
           const w = Math.floor(Math.min(availW, maxH * targetRatio));
           const h = Math.floor(w / targetRatio);
           setCanvasBox((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
         }
       }
     });
-  }, [state, fontsReady, hoverTarget, dragState, snap, spec.width, spec.height, targetRatio, onCanvasRendered]);
+  }, [
+    state,
+    fontsReady,
+    hoverTarget,
+    dragState,
+    snap,
+    spec.width,
+    spec.height,
+    targetRatio,
+    onCanvasRendered,
+  ]);
 
   const toLogicalCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
@@ -260,306 +252,65 @@ export const CardStage: React.FC<CardStageProps> = ({
   };
 
   return (
-    <section className="flex flex-col min-w-0 flex-1 bg-[#ECEDE9]">
-      {/* Top Edge: Prominent Step 1 Mode Switch + Official Backgrounds Gallery */}
-      <div className="border-b border-[#DCE0DA] bg-white px-3 sm:px-5 py-2.5 sm:py-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h2 className="text-xs font-semibold text-[#151B18] truncate">
-              Step 1: 選擇預設底稿<span className="hidden sm:inline">（點擊立即套用）</span>
-            </h2>
-            <span className="text-[11px] text-[#767F79] whitespace-nowrap shrink-0 hidden md:inline">
-              ARLITECH · <span className="tabular-nums">{officialTemplates.length}</span> 款
-            </span>
+    <section className="order-2 lg:order-1 flex flex-col min-w-0 flex-1 bg-[#ECEDE9]">
+      {/* Ultra-compact Single-row Workspace Toolbar (no duplicate gallery above canvas) */}
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-5 py-2 border-b border-[#DCE0DA] bg-[#F4F5F2]">
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className="inline-flex items-center gap-0.5 p-0.5 bg-[#E4E7E2] rounded-md shrink-0"
+            role="group"
+            aria-label="賀卡比例"
+          >
+            {RATIO_ORDER.map((ratioId) => {
+              const item = ASPECT_RATIOS[ratioId];
+              const active = state.aspectRatio === ratioId;
+              return (
+                <button
+                  key={ratioId}
+                  type="button"
+                  onClick={() => onRatioChange(ratioId)}
+                  className={`px-2 py-1.5 text-[11px] leading-none font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-white text-[#151B18] shadow-xs'
+                      : 'text-[#5C645E] hover:text-[#151B18]'
+                  }`}
+                >
+                  {item.label}{' '}
+                  <span className="tabular-nums opacity-65">{item.ratioLabel}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {hiddenDefaultCount > 0 && (
-              <button
-                type="button"
-                onClick={onRestoreDefaults}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#5C645E] hover:text-[#151B18] bg-[#F4F5F2] hover:bg-[#E7EAE5] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title="還原已移除的內建預設底稿"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>恢復預設底稿</span>
-              </button>
-            )}
+          {/* Subtle mode quick switch on desktop so switching works from any Step tab */}
+          <div
+            className="hidden lg:inline-flex items-center gap-0.5 p-0.5 bg-[#E4E7E2] rounded-md shrink-0"
+            role="group"
+            aria-label="快速切換賀卡模式"
+          >
             <button
               type="button"
-              onClick={onOpenUploadDefault}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#151B18] bg-white border border-[#D4D8D2] hover:border-[#8E1F2A] hover:text-[#8E1F2A] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => onModeChange('christmas')}
+              className={`px-2 py-1.5 text-[11px] leading-none font-medium rounded-[4px] transition-colors whitespace-nowrap cursor-pointer ${
+                activeMode === 'christmas'
+                  ? 'bg-white text-[#151B18] shadow-xs'
+                  : 'text-[#5C645E] hover:text-[#151B18]'
+              }`}
             >
-              <Plus className="w-3 h-3" />
-              <span>新增預設底稿</span>
+              🎄 聖誕
             </button>
-
-            {/* Mode Switcher: Christmas vs 2027 New Year */}
-            <div
-              className="inline-flex items-center gap-0.5 p-0.5 bg-[#EFF1ED] rounded-md shrink-0"
-              role="tablist"
-              aria-label="賀卡模式切換"
+            <button
+              type="button"
+              onClick={() => onModeChange('new-year-2027')}
+              className={`px-2 py-1.5 text-[11px] leading-none font-medium rounded-[4px] transition-colors whitespace-nowrap cursor-pointer ${
+                activeMode === 'new-year-2027'
+                  ? 'bg-[#8E1F2A] text-white shadow-xs'
+                  : 'text-[#5C645E] hover:text-[#151B18]'
+              }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeMode === 'christmas'}
-                onClick={() => onModeChange('christmas')}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-[4px] transition-colors whitespace-nowrap cursor-pointer ${
-                  activeMode === 'christmas'
-                    ? 'bg-white text-[#151B18] shadow-xs'
-                    : 'text-[#5C645E] hover:text-[#151B18]'
-                }`}
-              >
-                🎄 聖誕卡
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeMode === 'new-year-2027'}
-                onClick={() => onModeChange('new-year-2027')}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-[4px] transition-colors whitespace-nowrap cursor-pointer ${
-                  activeMode === 'new-year-2027'
-                    ? 'bg-[#8E1F2A] text-white shadow-xs'
-                    : 'text-[#5C645E] hover:text-[#151B18]'
-                }`}
-              >
-                🧧 2027 新年卡
-              </button>
-            </div>
+              🧧 新年
+            </button>
           </div>
-        </div>
-
-        <div className="flex flex-col md:flex-row md:items-start gap-3 md:gap-5">
-          {/* Editable Blank Variants (4) */}
-          <div className="space-y-1.5 md:flex-[4] min-w-0">
-            <div className="flex items-baseline justify-between">
-              <span className="text-[11px] font-medium text-[#4A524C]">
-                無字版（自由編輯）
-              </span>
-              <span className="text-[10px] text-[#8A928C] tabular-nums">
-                {blankTemplates.length} 款
-              </span>
-            </div>
-            {blankTemplates.length === 0 ? (
-              <div className="py-4 px-3 rounded-[5px] border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
-                <p className="text-[11px] text-[#767F79]">
-                  尚無無字版底稿，可點擊「新增預設底稿」上傳
-                </p>
-                {hiddenDefaultCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onRestoreDefaults}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>恢復內建底稿</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-4 gap-2">
-                {blankTemplates.map((tpl) => {
-                  const active = !state.customImageUrl && state.templateId === tpl.id;
-                  return (
-                    <div key={tpl.id} className="group relative min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => onSelectTemplate(tpl)}
-                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E1F2A] rounded-md cursor-pointer min-w-0"
-                      >
-                        <div
-                          className={`relative aspect-square w-full overflow-hidden rounded-[5px] border transition-colors ${
-                            active
-                              ? 'border-[#8E1F2A] ring-2 ring-[#8E1F2A]/20'
-                              : 'border-[#E2E5E1] group-hover:border-[#8E1F2A]'
-                          }`}
-                        >
-                          {tpl.imageUrl && (
-                            <img
-                              src={tpl.imageUrl}
-                              alt={tpl.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                            />
-                          )}
-                          {active && (
-                            <span
-                              aria-label="目前使用中"
-                              className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#8E1F2A] text-white flex items-center justify-center shadow-xs"
-                            >
-                              <Check className="w-2.5 h-2.5" strokeWidth={2.5} />
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`mt-1 text-[11px] leading-tight font-medium truncate ${
-                            active ? 'text-[#8E1F2A]' : 'text-[#151B18]'
-                          }`}
-                        >
-                          {tpl.name}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`移除底稿 ${tpl.name}`}
-                        title="移除此預設底稿"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteTemplate(tpl.id);
-                        }}
-                        className="absolute top-1 left-1 w-5 h-5 rounded-full bg-[#151B18]/70 hover:bg-[#8E1F2A] text-white flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <X className="w-3 h-3" strokeWidth={2.5} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Ready-to-Share Chairman's Greeting Variants */}
-          <div className="space-y-1.5 pt-2.5 border-t border-[#ECEEEB] md:pt-0 md:border-t-0 md:pl-5 md:border-l md:flex-[3] min-w-0">
-            <div className="flex items-baseline justify-between">
-              <span className="text-[11px] font-medium text-[#4A524C]">
-                董事長落詞版（直達 Step 4）
-              </span>
-              <span className="text-[10px] text-[#8A928C] tabular-nums">
-                {chairmanTemplates.length} 款
-              </span>
-            </div>
-            {chairmanTemplates.length === 0 ? (
-              <div className="py-4 px-3 rounded-[5px] border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
-                <p className="text-[11px] text-[#767F79]">尚無落詞版底稿</p>
-                {hiddenDefaultCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={onRestoreDefaults}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>恢復內建底稿</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-2">
-                {chairmanTemplates.map((tpl) => {
-                  const active = !state.customImageUrl && state.templateId === tpl.id;
-                  return (
-                    <div key={tpl.id} className="group relative min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => onSelectTemplate(tpl)}
-                        className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E1F2A] rounded-md cursor-pointer min-w-0"
-                      >
-                        <div
-                          className={`relative aspect-square w-full overflow-hidden rounded-[5px] border transition-colors ${
-                            active
-                              ? 'border-[#8E1F2A] ring-2 ring-[#8E1F2A]/20'
-                              : 'border-[#E2E5E1] group-hover:border-[#8E1F2A]'
-                          }`}
-                        >
-                          {tpl.imageUrl && (
-                            <img
-                              src={tpl.imageUrl}
-                              alt={tpl.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                            />
-                          )}
-                          {tpl.embeddedChairmanCopy && (
-                            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
-                              <div className="flex-1 relative">
-                                <span
-                                  className="absolute text-[6px] leading-[1.25] font-semibold text-center whitespace-nowrap drop-shadow"
-                                  style={{
-                                    left: `${tpl.embeddedChairmanCopy.x * 100}%`,
-                                    top: `${tpl.embeddedChairmanCopy.y * 100}%`,
-                                    transform: 'translate(-50%, -50%)',
-                                    color: tpl.embeddedChairmanCopy.color,
-                                    fontFamily: 'var(--font-display)',
-                                  }}
-                                >
-                                  落詞版
-                                  <br />
-                                  {tpl.embeddedChairmanCopy.signature.slice(0, 3)}董事長
-                                </span>
-                              </div>
-                              {tpl.embeddedChairmanCopy.showIvoryBand && (
-                                <div className="h-[14.5%] bg-[#F6F0E3] border-t border-[#C9A860]/70 flex items-center justify-center">
-                                  <span className="text-[5px] font-bold tracking-wider text-[#151B18]">
-                                    ARLITECH
-                                  </span>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                          {active && (
-                            <span
-                              aria-label="目前使用中"
-                              className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[#8E1F2A] text-white flex items-center justify-center shadow-xs"
-                            >
-                              <Check className="w-2.5 h-2.5" strokeWidth={2.5} />
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className={`mt-1 text-[11px] leading-tight font-medium truncate ${
-                            active ? 'text-[#8E1F2A]' : 'text-[#151B18]'
-                          }`}
-                        >
-                          {tpl.name.replace('（落詞版）', '')}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`移除底稿 ${tpl.name}`}
-                        title="移除此預設底稿"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteTemplate(tpl.id);
-                        }}
-                        className="absolute top-1 left-1 w-5 h-5 rounded-full bg-[#151B18]/70 hover:bg-[#8E1F2A] text-white flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
-                      >
-                        <X className="w-3 h-3" strokeWidth={2.5} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Ultra-compact Single-row Workspace Toolbar */}
-      <div className="flex items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-5 py-2 border-b border-[#DCE0DA] bg-[#F4F5F2]">
-        <div
-          className="inline-flex items-center gap-0.5 p-0.5 bg-[#E4E7E2] rounded-md shrink-0"
-          role="group"
-          aria-label="賀卡比例"
-        >
-          {RATIO_ORDER.map((ratioId) => {
-            const item = ASPECT_RATIOS[ratioId];
-            const active = state.aspectRatio === ratioId;
-            return (
-              <button
-                key={ratioId}
-                type="button"
-                onClick={() => onRatioChange(ratioId)}
-                className={`px-2 py-1.5 text-[11px] leading-none font-medium rounded-[4px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-white text-[#151B18] shadow-xs'
-                    : 'text-[#5C645E] hover:text-[#151B18]'
-                }`}
-              >
-                {item.label}{' '}
-                <span className="tabular-nums opacity-65">{item.ratioLabel}</span>
-              </button>
-            );
-          })}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -597,7 +348,6 @@ export const CardStage: React.FC<CardStageProps> = ({
 
       {/* One-Click Style Bar: Art Style Filters + Traditional/Simplified Switch */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 sm:px-5 py-2 border-b border-[#DCE0DA] bg-white">
-        {/* Top row on mobile: Label + Traditional/Simplified toggle */}
         <div className="flex items-center justify-between sm:contents">
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5C645E] whitespace-nowrap shrink-0 sm:order-1">
             <Palette className="w-3.5 h-3.5 sm:w-3 sm:h-3 text-[#8E1F2A]" />
@@ -639,7 +389,6 @@ export const CardStage: React.FC<CardStageProps> = ({
           </div>
         </div>
 
-        {/* Full-width even 5-column style grid on mobile, inline on desktop */}
         <div
           className="grid grid-cols-5 sm:inline-flex items-center gap-0.5 p-0.5 bg-[#F0F2EE] rounded-md sm:order-2 sm:mr-auto"
           role="group"
@@ -666,18 +415,18 @@ export const CardStage: React.FC<CardStageProps> = ({
         </div>
       </div>
 
-      {/* Centered Card Canvas Drafting Mat */}
+      {/* Centered Card Canvas Drafting Mat — fully visible above the fold on desktop & mobile */}
       <div
         ref={matRef}
-        className="drafting-mat flex-1 flex flex-col items-center justify-center px-3 sm:px-8 py-4 sm:py-5 min-h-[260px] lg:min-h-[420px]"
+        className="drafting-mat flex-1 flex flex-col items-center justify-center px-3 sm:px-8 py-3.5 sm:py-5 min-h-[260px] lg:min-h-[420px]"
       >
         <div
           className={`relative mx-auto shrink-0 transition-transform duration-200 ease-out ${
             canvasBox
               ? ''
               : state.aspectRatio === '3:4'
-              ? 'w-full max-w-[min(100%,calc(54vh*0.75))] lg:max-w-[min(100%,calc((100vh-315px)*0.75))]'
-              : 'w-full max-w-[min(100%,54vh)] lg:max-w-[min(100%,calc(100vh-315px))]'
+              ? 'w-full max-w-[min(100%,calc(48vh*0.75))] lg:max-w-[min(100%,calc((100vh-210px)*0.75))]'
+              : 'w-full max-w-[min(100%,48vh)] lg:max-w-[min(100%,calc(100vh-210px))]'
           }`}
           style={{
             ...(canvasBox ? { width: `${canvasBox.w}px`, height: `${canvasBox.h}px` } : {}),
@@ -694,7 +443,9 @@ export const CardStage: React.FC<CardStageProps> = ({
             onPointerLeave={() => {
               if (!dragState) setHoverTarget('none');
             }}
-            className={`block w-full h-full rounded-[2px] touch-none ${
+            className={`block w-full h-full rounded-[2px] touch-none transition-opacity duration-200 ${
+              switchingMode ? 'opacity-40' : 'opacity-100'
+            } ${
               dragState
                 ? 'cursor-grabbing'
                 : hoverTarget !== 'none'
@@ -703,10 +454,34 @@ export const CardStage: React.FC<CardStageProps> = ({
             }`}
             aria-label="耶誕與新年賀卡即時預覽畫布，可拖曳文字與簽名調整位置"
           />
+
+          {/* Mode switching loading shimmer */}
+          {switchingMode && (
+            <div
+              className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-[2px] bg-[#FAFBF9]/65 backdrop-blur-[2px]"
+              aria-live="polite"
+            >
+              <div className="w-6 h-6 rounded-full border-2 border-[#8E1F2A]/25 border-t-[#8E1F2A] animate-spin" />
+              <span className="text-xs font-medium text-[#151B18]">
+                正在切換至{activeMode === 'new-year-2027' ? ' 2027 新年卡' : '聖誕卡'}…
+              </span>
+            </div>
+          )}
+
+          {/* Subtle enlarge button for quick full-screen inspection */}
+          <button
+            type="button"
+            onClick={onOpenPreviewModal}
+            aria-label="放大預覽賀卡"
+            title="放大檢視細節"
+            className="absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full bg-[#151B18]/65 hover:bg-[#151B18]/85 text-white flex items-center justify-center backdrop-blur-[2px] shadow-sm transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {isChairmanCard ? (
-          <div className="mt-3.5 max-w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-3.5 py-2 rounded-md bg-white/95 border border-[#8E1F2A]/20 shadow-xs">
+          <div className="mt-3 max-w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-3.5 py-2 rounded-md bg-white/95 border border-[#8E1F2A]/20 shadow-xs">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#151B18]">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#8E1F2A] shrink-0" />
               <span>已套用董事長落詞版</span>
@@ -724,10 +499,10 @@ export const CardStage: React.FC<CardStageProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[#646D67] text-center leading-tight px-2">
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[#646D67] text-center leading-tight px-2">
             <span className="inline-flex items-center gap-1">
               <Move className="w-3.5 h-3.5 opacity-75 shrink-0" />
-              <span>可直接拖曳卡片上的文字與簽名</span>
+              <span>可拖曳卡片上的文字與簽名</span>
             </span>
             <span aria-hidden="true" className="hidden sm:inline">
               ·

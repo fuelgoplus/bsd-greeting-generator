@@ -1,13 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookmarkPlus,
   Check,
-  Image as ImageIcon,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -16,20 +17,32 @@ import {
   CardTemplate,
   FRAME_OPTIONS,
 } from '../data/presets';
+import { formatTemplateTime } from '../utils/customTemplateStorage';
+
+export interface CustomTemplateMeta {
+  createdAt?: number;
+  originalFileName?: string;
+}
+
+type TemplateFilter = 'all' | 'mine' | 'builtin';
 
 interface TemplatePanelProps {
   state: CardState;
   templates: CardTemplate[];
+  customMetaMap: Record<string, CustomTemplateMeta>;
+  justUploadedIds: string[];
+  scrollToMyUploadNonce: number;
+  switchingMode: boolean;
   hiddenDefaultCount: number;
   onModeChange: (mode: CardMode) => void;
   onSelectTemplate: (template: CardTemplate) => void;
-  onUploadCustomImage: (dataUrl: string, fileName: string) => void;
   onClearCustomImage: () => void;
   onOpenUploadDefault: (init?: {
     initialImageUrl?: string | null;
     initialFileName?: string | null;
   }) => void;
   onDeleteTemplate: (id: string) => void;
+  onRenameTemplate: (id: string, nextName: string) => void;
   onRestoreDefaults: () => void;
   onPatch: (partial: Partial<CardState>) => void;
   onGoToShare?: () => void;
@@ -38,10 +51,46 @@ interface TemplatePanelProps {
 const TemplateThumb: React.FC<{
   template: CardTemplate;
   active: boolean;
+  isCustom?: boolean;
+  isJustUploaded?: boolean;
+  uploadTimeLabel?: string;
+  originalFileName?: string;
+  alignMenuLeft?: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
   onClick: () => void;
-  onDelete?: () => void;
-}> = ({ template, active, onClick, onDelete }) => {
+  onDelete: () => void;
+  onRename?: (nextName: string) => void;
+  containerRef?: React.Ref<HTMLDivElement>;
+}> = ({
+  template,
+  active,
+  isCustom,
+  isJustUploaded,
+  uploadTimeLabel,
+  originalFileName,
+  alignMenuLeft,
+  menuOpen,
+  onToggleMenu,
+  onCloseMenu,
+  onClick,
+  onDelete,
+  onRename,
+  containerRef,
+}) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState(template.name);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      setConfirmDelete(false);
+      setIsRenaming(false);
+      setRenameValue(template.name);
+    }
+  }, [menuOpen, template.name]);
 
   const cropStyle: React.CSSProperties = template.cropInset
     ? {
@@ -51,19 +100,35 @@ const TemplateThumb: React.FC<{
       }
     : {};
 
+  const subtitle = isCustom
+    ? uploadTimeLabel
+      ? `我的上傳 · ${uploadTimeLabel}`
+      : '我的上傳'
+    : template.styleTag;
+
   return (
-    <div className="group relative min-w-0">
+    <div
+      ref={containerRef}
+      className={`group relative min-w-0 rounded-md transition-shadow ${
+        isJustUploaded
+          ? 'ring-2 ring-[#8E1F2A] ring-offset-2 ring-offset-white bg-[#8E1F2A]/[0.03]'
+          : ''
+      }`}
+    >
       <button
         type="button"
         onClick={onClick}
         className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8E1F2A] rounded-md cursor-pointer"
+        title={originalFileName || template.name}
       >
         <div
           className={`relative ${
-            template.group === 'official' ? 'aspect-square' : 'aspect-[4/3]'
+            template.group === 'official' || isCustom ? 'aspect-square' : 'aspect-[4/3]'
           } w-full overflow-hidden rounded-md border transition-colors ${
             active
               ? 'border-[#8E1F2A] ring-2 ring-[#8E1F2A]/20'
+              : isJustUploaded
+              ? 'border-[#8E1F2A]'
               : 'border-[#E2E5E1] group-hover:border-[#9AA29C]'
           }`}
           style={{
@@ -126,6 +191,19 @@ const TemplateThumb: React.FC<{
             </div>
           )}
 
+          {/* Top-left badge for custom uploads */}
+          {isCustom && (
+            <span
+              className={`absolute top-1 left-1 px-1.5 py-0.5 text-[9px] font-semibold leading-none rounded-[3px] shadow-xs ${
+                isJustUploaded
+                  ? 'bg-[#8E1F2A] text-white'
+                  : 'bg-[#151B18]/78 text-white backdrop-blur-[1px]'
+              }`}
+            >
+              {isJustUploaded ? '剛上傳' : '我的上傳'}
+            </span>
+          )}
+
           {active && (
             <span
               aria-label="已選取"
@@ -135,7 +213,8 @@ const TemplateThumb: React.FC<{
             </span>
           )}
         </div>
-        <div className="mt-1 flex items-baseline justify-between gap-1">
+
+        <div className="mt-1 flex items-center justify-between gap-1">
           <span
             className={`text-[11px] leading-tight font-medium truncate ${
               active ? 'text-[#8E1F2A]' : 'text-[#151B18]'
@@ -144,85 +223,282 @@ const TemplateThumb: React.FC<{
             {template.name}
           </span>
         </div>
-        <div className="text-[10px] leading-tight text-[#767F79] truncate">
-          {template.id.startsWith('custom_tpl_') ? '自訂預設' : template.styleTag}
+        <div className="text-[10px] leading-tight text-[#767F79] truncate tabular-nums">
+          {subtitle}
         </div>
       </button>
 
-      {onDelete && (
-        <button
-          type="button"
-          aria-label={`移除底稿 ${template.name}`}
-          title="移除此預設底稿"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete();
-          }}
-          className="absolute top-1 left-1 w-5 h-5 rounded-full bg-[#151B18]/75 hover:bg-[#8E1F2A] text-white flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+      {/* Safe overflow menu button (>=40px touch target on mobile, tucked clear of top badges) */}
+      <button
+        type="button"
+        aria-label={`更多操作：${template.name}`}
+        title="更多操作"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleMenu();
+        }}
+        className={`absolute bottom-[30px] right-0 min-w-[40px] min-h-[40px] sm:min-w-[28px] sm:min-h-[28px] sm:bottom-[34px] sm:right-0.5 flex items-end justify-end p-1 sm:items-center sm:justify-center sm:p-0 rounded-md transition-opacity cursor-pointer z-10 ${
+          menuOpen
+            ? 'opacity-100'
+            : 'opacity-95 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
+        }`}
+      >
+        <span className="w-6 h-6 rounded-full bg-[#151B18]/78 hover:bg-[#151B18] text-white flex items-center justify-center shadow-xs">
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </span>
+      </button>
+
+      {menuOpen && (
+        <div
+          className={`absolute bottom-[66px] sm:bottom-[64px] ${
+            alignMenuLeft ? 'left-0' : 'right-0'
+          } z-30 ${isRenaming ? 'w-44' : 'w-36'} bg-white border border-[#DCE0DA] rounded-md shadow-lg p-1.5 space-y-1`}
+          onClick={(e) => e.stopPropagation()}
         >
-          <X className="w-3 h-3" strokeWidth={2.4} />
-        </button>
+          {isRenaming && onRename ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = renameValue.trim();
+                if (!trimmed) return;
+                onRename(trimmed);
+                onCloseMenu();
+              }}
+              className="space-y-1.5 p-0.5"
+            >
+              <label className="block text-[11px] font-medium text-[#4A524C]">
+                重新命名
+              </label>
+              <input
+                type="text"
+                autoFocus
+                maxLength={24}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                className="w-full px-2 py-1 text-xs bg-[#FAFBF9] border border-[#D4D8D2] rounded text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
+                placeholder="輸入新名稱"
+              />
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setIsRenaming(false)}
+                  className="py-1 text-[11px] text-[#4A524C] bg-white border border-[#DCE0DA] rounded cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={!renameValue.trim()}
+                  className="py-1 text-[11px] font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] disabled:opacity-50 rounded cursor-pointer"
+                >
+                  儲存
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onClick();
+                  onCloseMenu();
+                }}
+                className="w-full px-2.5 py-2 text-left text-xs text-[#151B18] hover:bg-[#F4F5F2] rounded cursor-pointer"
+              >
+                設為目前底稿
+              </button>
+
+              {isCustom && onRename && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    setRenameValue(template.name);
+                    setIsRenaming(true);
+                  }}
+                  className="w-full px-2.5 py-2 text-left text-xs text-[#151B18] hover:bg-[#F4F5F2] rounded flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0 text-[#5C645E]" />
+                  <span>重新命名</span>
+                </button>
+              )}
+
+              {!confirmDelete ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="w-full px-2.5 py-2 text-left text-xs text-[#8E1F2A] hover:bg-[#8E1F2A]/8 rounded flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>移除底稿</span>
+                </button>
+              ) : (
+                <div className="p-1.5 bg-[#8E1F2A]/6 rounded space-y-1.5">
+                  <p className="text-[11px] font-medium text-[#8E1F2A] leading-tight">
+                    確定移除這張？
+                  </p>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="py-1 text-[11px] text-[#4A524C] bg-white border border-[#DCE0DA] rounded cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDelete();
+                        onCloseMenu();
+                      }}
+                      className="py-1 text-[11px] font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] rounded cursor-pointer"
+                    >
+                      移除
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       )}
     </div>
   );
 };
 
+const SkeletonGrid: React.FC<{ count?: number }> = ({ count = 6 }) => (
+  <div className="grid grid-cols-3 gap-2.5" aria-hidden="true">
+    {Array.from({ length: count }).map((_, i) => (
+      <div key={i} className="space-y-1.5 animate-pulse">
+        <div className="aspect-square w-full rounded-md bg-[#E8EBE7]" />
+        <div className="h-2.5 w-3/4 rounded bg-[#E8EBE7]" />
+        <div className="h-2 w-1/2 rounded bg-[#F0F2EE]" />
+      </div>
+    ))}
+  </div>
+);
+
 export const TemplatePanel: React.FC<TemplatePanelProps> = ({
   state,
   templates,
+  customMetaMap,
+  justUploadedIds,
+  scrollToMyUploadNonce,
+  switchingMode,
   hiddenDefaultCount,
   onModeChange,
   onSelectTemplate,
-  onUploadCustomImage,
   onClearCustomImage,
   onOpenUploadDefault,
   onDeleteTemplate,
+  onRenameTemplate,
   onRestoreDefaults,
   onPatch,
   onGoToShare,
 }) => {
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const [draggingFile, setDraggingFile] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filter, setFilter] = useState<TemplateFilter>('mine');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
-  const handleFile = (file: File | undefined) => {
-    if (!file) return;
-    setUploadError(null);
-    if (!file.type.startsWith('image/')) {
-      setUploadError('請選擇 JPG、PNG 或 WebP 格式的圖片檔案。');
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      setUploadError('圖片檔案過大，請選擇 15MB 以內的檔案。');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onUploadCustomImage(reader.result, file.name);
-      }
-    };
-    reader.onerror = () => {
-      setUploadError('圖片讀取失敗，請重新嘗試。');
-    };
-    reader.readAsDataURL(file);
-  };
+  const myUploadsSectionRef = useRef<HTMLDivElement | null>(null);
+  const firstUploadItemRef = useRef<HTMLDivElement | null>(null);
+  const blankSectionRef = useRef<HTMLDivElement | null>(null);
+  const chairmanSectionRef = useRef<HTMLDivElement | null>(null);
+  const curatedSectionRef = useRef<HTMLDivElement | null>(null);
 
   const activeMode: CardMode = state.cardMode || 'christmas';
-  const officialTemplates = templates.filter(
-    (t) => t.group === 'official' && (t.mode || 'christmas') === activeMode
-  );
-  const blankTemplates = officialTemplates.filter((t) => t.officialVariant !== 'chairman');
-  const chairmanTemplates = officialTemplates.filter((t) => t.officialVariant === 'chairman');
-  const curatedTemplates =
-    activeMode === 'christmas' ? templates.filter((t) => t.group !== 'official') : [];
 
-  const chairmanSectionRef = useRef<HTMLDivElement | null>(null);
-  const blankSectionRef = useRef<HTMLDivElement | null>(null);
+  // Close card overflow menu on outside click
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handleOutside = () => setOpenMenuId(null);
+    window.addEventListener('click', handleOutside);
+    return () => window.removeEventListener('click', handleOutside);
+  }, [openMenuId]);
+
+  // Switch smoothly between modes: default to 「上傳」 when that mode has uploads,
+  // or 「全部」 when a mode has none so the grid never looks unexpectedly empty.
+  useEffect(() => {
+    setOpenMenuId(null);
+    const hasModeUploads = templates.some(
+      (t) => (t.mode || 'christmas') === activeMode && t.id.startsWith('custom_tpl_')
+    );
+    setFilter(hasModeUploads ? 'mine' : 'all');
+  }, [activeMode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-scroll to 「上傳」 #1 when an image is uploaded or toast "查看" is tapped
+  useEffect(() => {
+    if (scrollToMyUploadNonce <= 0) return;
+    setFilter('mine');
+    setSearchQuery('');
+    const timer = window.setTimeout(() => {
+      const target = firstUploadItemRef.current || myUploadsSectionRef.current;
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [scrollToMyUploadNonce]);
+
+  const modeTemplates = useMemo(
+    () => templates.filter((t) => (t.mode || 'christmas') === activeMode),
+    [templates, activeMode]
+  );
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchesQuery = (tpl: CardTemplate) => {
+    if (!normalizedQuery) return true;
+    const orig = customMetaMap[tpl.id]?.originalFileName || '';
+    return (
+      tpl.name.toLowerCase().includes(normalizedQuery) ||
+      orig.toLowerCase().includes(normalizedQuery) ||
+      tpl.styleTag.toLowerCase().includes(normalizedQuery)
+    );
+  };
+
+  const allMyUploads = useMemo(
+    () => modeTemplates.filter((t) => t.id.startsWith('custom_tpl_')),
+    [modeTemplates]
+  );
+  const allBuiltIn = useMemo(
+    () => modeTemplates.filter((t) => !t.id.startsWith('custom_tpl_')),
+    [modeTemplates]
+  );
+
+  const myUploads = useMemo(
+    () => (filter === 'builtin' ? [] : allMyUploads.filter(matchesQuery)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allMyUploads, filter, normalizedQuery, customMetaMap]
+  );
+
+  const builtInVisible = useMemo(
+    () => (filter === 'mine' ? [] : allBuiltIn.filter(matchesQuery)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allBuiltIn, filter, normalizedQuery, customMetaMap]
+  );
+
+  const blankTemplates = builtInVisible.filter(
+    (t) => t.group === 'official' && t.officialVariant !== 'chairman'
+  );
+  const chairmanTemplates = builtInVisible.filter(
+    (t) => t.group === 'official' && t.officialVariant === 'chairman'
+  );
+  const curatedTemplates = builtInVisible.filter((t) => t.group !== 'official');
+
+  const builtInBlankTotal = allBuiltIn.filter(
+    (t) => t.group === 'official' && t.officialVariant !== 'chairman'
+  ).length;
+  const builtInChairmanTotal = allBuiltIn.filter(
+    (t) => t.group === 'official' && t.officialVariant === 'chairman'
+  ).length;
+  const builtInCuratedTotal = allBuiltIn.filter((t) => t.group !== 'official').length;
+
+  const hasAnyFilteredResults =
+    myUploads.length > 0 ||
+    blankTemplates.length > 0 ||
+    chairmanTemplates.length > 0 ||
+    curatedTemplates.length > 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Mode Switcher */}
       <div
         className="grid grid-cols-2 gap-1 p-1 bg-[#F0F2EE] rounded-md"
@@ -257,15 +533,15 @@ export const TemplatePanel: React.FC<TemplatePanelProps> = ({
         </button>
       </div>
 
-      {/* Official Default Backgrounds */}
-      <div className="space-y-4">
+      {/* Header + Single Prominent Unified Upload CTA */}
+      <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-2 min-w-0">
             <h2 className="text-sm font-semibold text-[#151B18] whitespace-nowrap">
               Step 1: 選底稿
             </h2>
             <span className="text-[11px] text-[#767F79] tabular-nums whitespace-nowrap">
-              {officialTemplates.length} 款
+              共 {modeTemplates.length} 款
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -286,188 +562,61 @@ export const TemplatePanel: React.FC<TemplatePanelProps> = ({
                 onClick={onGoToShare}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#8E1F2A] bg-[#8E1F2A]/8 hover:bg-[#8E1F2A]/15 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span>前往 Step 4</span>
+                <span>Step 4</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
           </div>
         </div>
 
-        {/* Quick section summary / jump controls so all blank & chairman counts are clear */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              blankSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-            }
-            className="px-2 py-1 text-[11px] font-medium text-[#4A524C] hover:text-[#151B18] bg-[#F4F5F2] hover:bg-[#E7EAE5] rounded transition-colors tabular-nums cursor-pointer"
-          >
-            無字版 {blankTemplates.length} 款
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              chairmanSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }
-            className="px-2 py-1 text-[11px] font-medium text-[#8E1F2A] bg-[#8E1F2A]/6 hover:bg-[#8E1F2A]/12 rounded transition-colors tabular-nums cursor-pointer"
-          >
-            董事長落詞版 {chairmanTemplates.length} 款
-          </button>
-        </div>
+        {/* Header */}
 
-        <div ref={blankSectionRef}>
-          <div className="flex items-baseline justify-between mb-2">
-            <span className="text-xs font-medium text-[#4A524C]">無字版（可自由編輯）</span>
-            <span className="text-[11px] text-[#8A928C] tabular-nums">
-              {blankTemplates.length} 款
-            </span>
-          </div>
-          {blankTemplates.length === 0 ? (
-            <div className="py-5 px-3 rounded-md border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
-              <p className="text-xs text-[#767F79]">
-                尚無無字版底稿，請點下方上傳或恢復內建預設
-              </p>
-              {hiddenDefaultCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onRestoreDefaults}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>恢復內建底稿</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-2.5">
-              {blankTemplates.map((tpl) => (
-                <TemplateThumb
-                  key={tpl.id}
-                  template={tpl}
-                  active={!state.customImageUrl && state.templateId === tpl.id}
-                  onClick={() => onSelectTemplate(tpl)}
-                  onDelete={() => onDeleteTemplate(tpl.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div ref={chairmanSectionRef} className="pt-3 border-t border-[#ECEEEB] scroll-mt-3">
-          <div className="flex items-baseline justify-between mb-2">
-            <span className="text-xs font-medium text-[#4A524C]">
-              董事長落詞版（直達 Step 4 下載分享）
-            </span>
-            <span className="text-[11px] text-[#8A928C] tabular-nums">
-              {chairmanTemplates.length} 款
-            </span>
-          </div>
-          {chairmanTemplates.length === 0 ? (
-            <div className="py-5 px-3 rounded-md border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
-              <p className="text-xs text-[#767F79]">尚無落詞版底稿</p>
-              {hiddenDefaultCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onRestoreDefaults}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>恢復內建底稿</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-3 gap-2.5">
-              {chairmanTemplates.map((tpl) => (
-                <TemplateThumb
-                  key={tpl.id}
-                  template={tpl}
-                  active={!state.customImageUrl && state.templateId === tpl.id}
-                  onClick={() => onSelectTemplate(tpl)}
-                  onDelete={() => onDeleteTemplate(tpl.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Hairline divider */}
-      <hr className="border-[#E8EBE7]" />
-
-      {/* Custom Upload Section */}
-      <div>
-        <div className="flex items-baseline justify-between mb-3">
-          <h2 className="text-sm font-semibold text-[#151B18]">自行上傳底稿</h2>
-          <span className="text-[11px] text-[#767F79]">支援 JPG / PNG / WebP</span>
-        </div>
-
-        <input
-          ref={inputRef}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          className="hidden"
-          onChange={(e) => {
-            handleFile(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
-
-        {state.customImageUrl ? (
-          <div className="space-y-3">
-            <div className="flex items-center gap-3 p-2.5 bg-[#F6F7F5] border border-[#E2E5E1] rounded-md">
+        {/* Active One-Time Custom Image Banner (shown only when using a non-saved image) */}
+        {state.customImageUrl && (
+          <div className="p-2.5 bg-[#FAFBF9] border border-[#8E1F2A]/25 rounded-md space-y-2.5">
+            <div className="flex items-center gap-2.5">
               <img
                 src={state.customImageUrl}
-                alt="自訂上傳底稿"
+                alt="目前單次底稿"
                 referrerPolicy="no-referrer"
-                className="w-12 h-12 rounded-[4px] object-cover border border-[#E2E5E1] shrink-0"
+                className="w-11 h-11 rounded-[4px] object-cover border border-[#E2E5E1] shrink-0"
               />
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-[#151B18] truncate">
-                  {state.customImageName || '已上傳的圖片'}
+                  {state.customImageName || '單次使用底稿'}
                 </div>
-                <div className="text-[11px] text-[#767F79] mt-0.5">
-                  目前使用自訂圖片作為底稿
+                <div className="text-[11px] text-[#767F79]">
+                  目前僅單次套用（尚未存入清單）
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => inputRef.current?.click()}
-                className="px-2.5 py-1 text-xs font-medium text-[#151B18] bg-white border border-[#D7DBD6] hover:border-[#151B18] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                更換
-              </button>
-              <button
-                type="button"
                 onClick={onClearCustomImage}
-                aria-label="移除自訂底稿"
-                className="p-1.5 text-[#767F79] hover:text-[#8E1F2A] transition-colors cursor-pointer"
+                aria-label="移除單次底稿"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-[#767F79] hover:text-[#8E1F2A] cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                onOpenUploadDefault({
-                  initialImageUrl: state.customImageUrl,
-                  initialFileName: state.customImageName,
-                })
-              }
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#8E1F2A] bg-[#8E1F2A]/6 hover:bg-[#8E1F2A]/12 border border-[#8E1F2A]/25 rounded-md transition-colors cursor-pointer"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              <span>將這張圖片設為預設底稿</span>
-            </button>
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-[#4A524C]">圖片顯示模式</span>
-              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F0F2EE] rounded-md">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenUploadDefault({
+                    initialImageUrl: state.customImageUrl,
+                    initialFileName: state.customImageName,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span>存入「我的上傳」</span>
+              </button>
+              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#EFF1ED] rounded">
                 <button
                   type="button"
                   onClick={() => onPatch({ customImageFit: 'cover' })}
-                  className={`px-3 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
                     state.customImageFit === 'cover'
                       ? 'bg-white text-[#151B18] font-medium shadow-xs'
                       : 'text-[#5C645E] hover:text-[#151B18]'
@@ -478,7 +627,7 @@ export const TemplatePanel: React.FC<TemplatePanelProps> = ({
                 <button
                   type="button"
                   onClick={() => onPatch({ customImageFit: 'contain' })}
-                  className={`px-3 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-0.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
                     state.customImageFit === 'contain'
                       ? 'bg-white text-[#151B18] font-medium shadow-xs'
                       : 'text-[#5C645E] hover:text-[#151B18]'
@@ -489,86 +638,328 @@ export const TemplatePanel: React.FC<TemplatePanelProps> = ({
               </div>
             </div>
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDraggingFile(true);
-              }}
-              onDragLeave={() => setDraggingFile(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDraggingFile(false);
-                handleFile(e.dataTransfer.files?.[0]);
-              }}
-              className={`w-full py-5 px-4 rounded-md border border-dashed flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                draggingFile
-                  ? 'border-[#8E1F2A] bg-[#8E1F2A]/5'
-                  : 'border-[#CFD4CE] bg-[#FAFBF9] hover:border-[#8E1F2A] hover:bg-[#F5F6F3]'
-              }`}
-            >
-              {draggingFile ? (
-                <ImageIcon className="w-5 h-5 text-[#8E1F2A]" />
-              ) : (
-                <Upload className="w-5 h-5 text-[#5C645E]" />
-              )}
-              <span className="text-xs font-medium text-[#151B18]">
-                點擊上傳照片，或拖曳圖片至此處
-              </span>
-              <span className="text-[11px] text-[#767F79]">
-                照片僅於本機瀏覽器處理，不會上傳至伺服器
-              </span>
-            </button>
+        )}
 
-            <button
-              type="button"
-              onClick={() => onOpenUploadDefault()}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#151B18] bg-white border border-[#D7DBD6] hover:border-[#8E1F2A] hover:text-[#8E1F2A] rounded-md transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>上傳範本卡片並設為預設底稿</span>
-            </button>
+        {/* Search & Filter Controls */}
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#8C938E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜尋底稿名稱或原檔名..."
+              aria-label="搜尋底稿"
+              className="w-full pl-8 pr-8 py-1.5 text-base sm:text-xs bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] placeholder:text-[#9AA29C] focus:outline-none focus:border-[#8E1F2A]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="清除搜尋"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-[#8C938E] hover:text-[#151B18] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-        )}
 
-        {uploadError && (
-          <p className="mt-2 text-xs text-[#8E1F2A]" role="alert">
-            {uploadError}
-          </p>
-        )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'mine', label: `上傳 ${allMyUploads.length}` },
+                { id: 'all', label: `全部 ${modeTemplates.length}` },
+                { id: 'builtin', label: `內建 ${allBuiltIn.length}` },
+              ] as { id: TemplateFilter; label: string }[]
+            ).map((chip) => {
+              const active = filter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setFilter(chip.id)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors tabular-nums cursor-pointer ${
+                    active
+                      ? 'bg-[#151B18] text-white'
+                      : 'bg-[#F0F2EE] text-[#4A524C] hover:bg-[#E2E5E1] hover:text-[#151B18]'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick section jump pills */}
+          {filter === 'all' && !normalizedQuery && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {allMyUploads.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    myUploadsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className="text-[11px] text-[#8E1F2A] hover:underline underline-offset-2 tabular-nums cursor-pointer"
+                >
+                  上傳 ({allMyUploads.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  blankSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="text-[11px] text-[#5C645E] hover:text-[#151B18] hover:underline underline-offset-2 tabular-nums cursor-pointer"
+              >
+                無字版 ({builtInBlankTotal})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  chairmanSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="text-[11px] text-[#5C645E] hover:text-[#151B18] hover:underline underline-offset-2 tabular-nums cursor-pointer"
+              >
+                董事長落詞版 ({builtInChairmanTotal})
+              </button>
+              {builtInCuratedTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    curatedSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }
+                  className="text-[11px] text-[#5C645E] hover:text-[#151B18] hover:underline underline-offset-2 tabular-nums cursor-pointer"
+                >
+                  更多精選 ({builtInCuratedTotal})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {curatedTemplates.length > 0 && (
-        <>
-          {/* Hairline divider */}
-          <hr className="border-[#E8EBE7]" />
+      {/* Loading Skeleton during mode transition */}
+      {switchingMode ? (
+        <div className="space-y-4 pt-1">
+          <div className="h-3 w-28 rounded bg-[#E8EBE7] animate-pulse" />
+          <SkeletonGrid count={6} />
+          <div className="h-3 w-36 rounded bg-[#E8EBE7] animate-pulse pt-2" />
+          <SkeletonGrid count={3} />
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {/* Dedicated "我的上傳" Section at the VERY TOP */}
+          {(filter === 'all' || filter === 'mine') && (
+            <div ref={myUploadsSectionRef} className="scroll-mt-3 space-y-2">
+              <div className="flex items-baseline justify-between">
+                <span className="text-xs font-semibold text-[#151B18]">
+                  上傳（最新在最前）
+                </span>
+                <span className="text-[11px] text-[#767F79] tabular-nums">
+                  {myUploads.length} 款
+                </span>
+              </div>
 
-          {/* Additional Curated Templates */}
-          <div>
-            <div className="flex items-baseline justify-between mb-3">
-              <h2 className="text-sm font-semibold text-[#151B18]">更多精選底稿</h2>
-              <span className="text-[11px] text-[#767F79] tabular-nums">
-                共 {curatedTemplates.length} 款
-              </span>
+              {myUploads.length === 0 ? (
+                <div className="py-4 px-3 rounded-md border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-1">
+                  <p className="text-xs text-[#646D67]">
+                    {normalizedQuery
+                      ? `「我的上傳」中找不到符合「${searchQuery}」的底稿`
+                      : `此模式尚無自訂底稿，請滑至下方點「＋ 上傳我的底稿」立即加入`}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2.5">
+                  {myUploads.map((tpl, idx) => {
+                    const meta = customMetaMap[tpl.id];
+                    const isJust = justUploadedIds.includes(tpl.id);
+                    return (
+                      <TemplateThumb
+                        key={tpl.id}
+                        template={tpl}
+                        active={!state.customImageUrl && state.templateId === tpl.id}
+                        isCustom
+                        isJustUploaded={isJust}
+                        uploadTimeLabel={formatTemplateTime(meta?.createdAt)}
+                        originalFileName={meta?.originalFileName}
+                        alignMenuLeft={idx % 3 === 0}
+                        menuOpen={openMenuId === tpl.id}
+                        onToggleMenu={() =>
+                          setOpenMenuId((prev) => (prev === tpl.id ? null : tpl.id))
+                        }
+                        onCloseMenu={() => setOpenMenuId(null)}
+                        onClick={() => onSelectTemplate(tpl)}
+                        onDelete={() => onDeleteTemplate(tpl.id)}
+                        onRename={(nextName) => onRenameTemplate(tpl.id, nextName)}
+                        containerRef={idx === 0 ? firstUploadItemRef : undefined}
+                      />
+                    );
+                  })}
+                </div>
+              )}
             </div>
+          )}
 
-            <div className="grid grid-cols-2 gap-x-3.5 gap-y-4">
-              {curatedTemplates.map((tpl) => (
-                <TemplateThumb
-                  key={tpl.id}
-                  template={tpl}
-                  active={!state.customImageUrl && state.templateId === tpl.id}
-                  onClick={() => onSelectTemplate(tpl)}
-                  onDelete={() => onDeleteTemplate(tpl.id)}
-                />
-              ))}
+          {/* Built-in Blank Templates */}
+          {(filter === 'all' || filter === 'builtin') &&
+            (!normalizedQuery || blankTemplates.length > 0) && (
+              <div
+                ref={blankSectionRef}
+                className="pt-3 border-t border-[#ECEEEB] scroll-mt-3 space-y-2"
+              >
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium text-[#4A524C]">
+                    無字版（可自由編輯）
+                  </span>
+                  <span className="text-[11px] text-[#8A928C] tabular-nums">
+                    {blankTemplates.length} 款
+                  </span>
+                </div>
+                {blankTemplates.length === 0 ? (
+                  <div className="py-4 px-3 rounded-md border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
+                    <p className="text-xs text-[#767F79]">尚無內建無字版底稿</p>
+                    {hiddenDefaultCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={onRestoreDefaults}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>恢復內建底稿</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {blankTemplates.map((tpl, idx) => (
+                      <TemplateThumb
+                        key={tpl.id}
+                        template={tpl}
+                        active={!state.customImageUrl && state.templateId === tpl.id}
+                        alignMenuLeft={idx % 3 === 0}
+                        menuOpen={openMenuId === tpl.id}
+                        onToggleMenu={() =>
+                          setOpenMenuId((prev) => (prev === tpl.id ? null : tpl.id))
+                        }
+                        onCloseMenu={() => setOpenMenuId(null)}
+                        onClick={() => onSelectTemplate(tpl)}
+                        onDelete={() => onDeleteTemplate(tpl.id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {/* Built-in Chairman Ready-to-Share Editions */}
+          {(filter === 'all' || filter === 'builtin') &&
+            (!normalizedQuery || chairmanTemplates.length > 0) && (
+              <div
+                ref={chairmanSectionRef}
+                className="pt-3 border-t border-[#ECEEEB] scroll-mt-3 space-y-2"
+              >
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs font-medium text-[#4A524C]">
+                    董事長落詞版（直達 Step 4）
+                  </span>
+                  <span className="text-[11px] text-[#8A928C] tabular-nums">
+                    {chairmanTemplates.length} 款
+                  </span>
+                </div>
+                {chairmanTemplates.length === 0 ? (
+                  <div className="py-4 px-3 rounded-md border border-dashed border-[#D6DBD5] bg-[#FAFBF9] text-center space-y-2">
+                    <p className="text-xs text-[#767F79]">尚無落詞版底稿</p>
+                    {hiddenDefaultCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={onRestoreDefaults}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#8E1F2A] bg-white border border-[#8E1F2A]/30 hover:bg-[#8E1F2A]/5 rounded transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>恢復內建底稿</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {chairmanTemplates.map((tpl, idx) => (
+                      <TemplateThumb
+                        key={tpl.id}
+                        template={tpl}
+                        active={!state.customImageUrl && state.templateId === tpl.id}
+                        alignMenuLeft={idx % 3 === 0}
+                        menuOpen={openMenuId === tpl.id}
+                        onToggleMenu={() =>
+                          setOpenMenuId((prev) => (prev === tpl.id ? null : tpl.id))
+                        }
+                        onCloseMenu={() => setOpenMenuId(null)}
+                        onClick={() => onSelectTemplate(tpl)}
+                        onDelete={() => onDeleteTemplate(tpl.id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {/* Curated Additional Templates (Christmas) */}
+          {(filter === 'all' || filter === 'builtin') && curatedTemplates.length > 0 && (
+            <div
+              ref={curatedSectionRef}
+              className="pt-3 border-t border-[#ECEEEB] scroll-mt-3 space-y-2"
+            >
+              <div className="flex items-baseline justify-between">
+                <span className="text-xs font-medium text-[#4A524C]">更多精選</span>
+                <span className="text-[11px] text-[#8A928C] tabular-nums">
+                  {curatedTemplates.length} 款
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                {curatedTemplates.map((tpl, idx) => (
+                  <TemplateThumb
+                    key={tpl.id}
+                    template={tpl}
+                    active={!state.customImageUrl && state.templateId === tpl.id}
+                    alignMenuLeft={idx % 3 === 0}
+                    menuOpen={openMenuId === tpl.id}
+                    onToggleMenu={() =>
+                      setOpenMenuId((prev) => (prev === tpl.id ? null : tpl.id))
+                    }
+                    onCloseMenu={() => setOpenMenuId(null)}
+                    onClick={() => onSelectTemplate(tpl)}
+                    onDelete={() => onDeleteTemplate(tpl.id)}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        </>
+          )}
+
+          {normalizedQuery && !hasAnyFilteredResults && (
+            <div className="py-6 px-3 text-center text-xs text-[#767F79] border-t border-[#ECEEEB]">
+              找不到符合「{searchQuery}」的底稿，請試試其他關鍵字或切換至其他模式。
+            </div>
+          )}
+        </div>
       )}
+
+      {/* Primary Upload Entry & Browser-Local Notice (below all templates) */}
+      <div className="pt-2 space-y-2">
+        <button
+          type="button"
+          onClick={() => onOpenUploadDefault()}
+          className="w-full py-2.5 px-3.5 inline-flex items-center justify-center gap-2 text-xs font-semibold text-white bg-[#8E1F2A] hover:bg-[#741822] rounded-md shadow-xs transition-colors cursor-pointer"
+        >
+          <Plus className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+          <span>上傳我的底稿</span>
+          <span className="text-[10px] font-normal opacity-85 hidden sm:inline">
+            （預設套用並置頂儲存）
+          </span>
+        </button>
+        <p className="text-[11px] text-[#767F79] leading-relaxed">
+          「我的上傳」只保存在此瀏覽器，清除快取或更換裝置會遺失，建議自行備份原圖。
+        </p>
+      </div>
 
       {/* Hairline divider */}
       <hr className="border-[#E8EBE7]" />

@@ -8,6 +8,8 @@ import {
   ChevronUp,
   Download,
   Eye,
+  Maximize2,
+  X,
 } from 'lucide-react';
 import {
   ART_STYLE_OPTIONS,
@@ -25,7 +27,7 @@ import {
   SignatureData,
 } from './data/presets';
 import { CardStage } from './components/CardStage';
-import { TemplatePanel } from './components/TemplatePanel';
+import { CustomTemplateMeta, TemplatePanel } from './components/TemplatePanel';
 import { GreetingPanel } from './components/GreetingPanel';
 import { TextSignaturePanel } from './components/TextSignaturePanel';
 import { ExportFormat, SharePanel } from './components/SharePanel';
@@ -36,12 +38,13 @@ import {
   loadHiddenTemplateIds,
   saveCustomTemplates,
   saveHiddenTemplateIds,
+  SEEDED_UPLOAD_TEMPLATES,
   StoredCustomTemplate,
   toCardTemplate,
 } from './utils/customTemplateStorage';
 import { convertScript } from './utils/scriptConverter';
 
-const STORAGE_STATE_KEY = 'winter_card_atelier_state_v3';
+const STORAGE_STATE_KEY = 'winter_card_atelier_state_v5';
 const STORAGE_DRAFTS_KEY = 'winter_card_atelier_drafts_v1';
 
 const NAV_TABS: { id: EditorTab; step: string; label: string }[] = [
@@ -52,8 +55,42 @@ const NAV_TABS: { id: EditorTab; step: string; label: string }[] = [
 ];
 
 function safeLoadInitialState(): CardState {
-  const fallback = createInitialCardState();
+  const baseFallback = createInitialCardState();
+  const initialCustom = loadCustomTemplates()
+    .filter((t) => t.mode === 'new-year-2027' && t.officialVariant === 'blank')
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  const fallbackTpl = initialCustom
+    ? toCardTemplate(initialCustom)
+    : toCardTemplate(SEEDED_UPLOAD_TEMPLATES[0]);
+  const fallback: CardState = {
+    ...baseFallback,
+    cardMode: 'new-year-2027',
+    templateId: fallbackTpl.id,
+    aspectRatio: fallbackTpl.recommendedRatio,
+    frameStyle: fallbackTpl.defaultFrame,
+    textColor: fallbackTpl.defaultTextColor,
+    accentColor: fallbackTpl.defaultAccentColor,
+    textAlign: fallbackTpl.defaultAlign,
+    textX: fallbackTpl.defaultTextX,
+    textY: fallbackTpl.defaultTextY,
+    sigX: fallbackTpl.defaultSigX,
+    sigY: fallbackTpl.defaultSigY,
+    salutationSize: fallbackTpl.defaultBodySize ?? baseFallback.salutationSize,
+    headlineSize: fallbackTpl.defaultHeadlineSize ?? baseFallback.headlineSize,
+    bodySize: fallbackTpl.defaultBodySize ?? baseFallback.bodySize,
+    lineHeight: fallbackTpl.defaultLineHeight ?? baseFallback.lineHeight,
+    showDateStamp: fallbackTpl.defaultShowDateStamp ?? false,
+    overlayOpacity: fallbackTpl.defaultOverlay,
+    overlayTint: fallbackTpl.isDark ? 'dark' : 'light',
+    textShadow: fallbackTpl.defaultTextShadow ?? false,
+    signature: {
+      ...baseFallback.signature,
+      scale: fallbackTpl.defaultSigScale ?? baseFallback.signature.scale,
+      tintColor: fallbackTpl.defaultSigColor ?? fallbackTpl.defaultTextColor,
+    },
+  };
   try {
+    localStorage.removeItem('winter_card_atelier_state_v4');
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<CardState>;
@@ -66,7 +103,7 @@ function safeLoadInitialState(): CardState {
     const safeScriptMode: ScriptMode =
       parsed.scriptMode === 'simplified' ? 'simplified' : 'traditional';
     const safeCardMode: CardMode =
-      parsed.cardMode === 'new-year-2027' ? 'new-year-2027' : 'christmas';
+      parsed.cardMode === 'christmas' ? 'christmas' : 'new-year-2027';
     return {
       ...fallback,
       ...parsed,
@@ -118,15 +155,27 @@ export default function App() {
   const [drafts, setDrafts] = useState<SavedDraft[]>(() => safeLoadDrafts());
   const [exportFormat, setExportFormat] = useState<ExportFormat>('jpeg');
   const [exporting, setExporting] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
   const [highlightShare, setHighlightShare] = useState(false);
   const [miniPreviewOpen, setMiniPreviewOpen] = useState(true);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [justUploadedIds, setJustUploadedIds] = useState<string[]>([]);
+  const [scrollToMyUploadNonce, setScrollToMyUploadNonce] = useState(0);
+  const [switchingMode, setSwitchingMode] = useState(false);
   const dragSnapshotTakenRef = useRef(false);
+  const sigManuallyPositionedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const justUploadedTimerRef = useRef<number | null>(null);
+  const modeSwitchTimerRef = useRef<number | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
   const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const modalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const savedEditableContentRef = useRef<{
     salutation: string;
@@ -182,6 +231,16 @@ export default function App() {
         .map(toCardTemplate),
     [customTemplates]
   );
+  const customMetaMap = useMemo<Record<string, CustomTemplateMeta>>(() => {
+    const map: Record<string, CustomTemplateMeta> = {};
+    for (const item of customTemplates) {
+      map[item.id] = {
+        createdAt: item.createdAt,
+        originalFileName: item.originalFileName || item.name,
+      };
+    }
+    return map;
+  }, [customTemplates]);
   const visibleBuiltInTemplates = useMemo(
     () => DEFAULT_TEMPLATES.filter((t) => !hiddenTemplateIds.includes(t.id)),
     [hiddenTemplateIds]
@@ -231,19 +290,36 @@ export default function App() {
     []
   );
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 2800);
+  const notify = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }, durationMs?: number) => {
+      setToast({
+        message: msg,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, durationMs ?? (action ? 4800 : 2800));
+    },
+    []
+  );
+
+  const jumpToMyUploads = useCallback(() => {
+    setActiveTab('template');
+    setScrollToMyUploadNonce((n) => n + 1);
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
+      window.requestAnimationFrame(() => {
+        asideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
   }, []);
 
   const syncMiniPreview = useCallback((source: HTMLCanvasElement) => {
     sourceCanvasRef.current = source;
     const mini = miniCanvasRef.current;
     if (!mini || source.width === 0 || source.height === 0) return;
-    const targetH = 192;
+    const targetH = 384;
     const targetW = Math.max(1, Math.round((source.width / source.height) * targetH));
     if (mini.width !== targetW || mini.height !== targetH) {
       mini.width = targetW;
@@ -257,14 +333,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (
-      miniPreviewOpen &&
-      (activeTab === 'greeting' || activeTab === 'text') &&
-      sourceCanvasRef.current
-    ) {
+    if (miniPreviewOpen && activeTab !== 'share' && sourceCanvasRef.current) {
       syncMiniPreview(sourceCanvasRef.current);
     }
   }, [activeTab, miniPreviewOpen, state.aspectRatio, syncMiniPreview]);
+
+  // Render crisp enlarged preview whenever modal opens or state updates while open
+  useEffect(() => {
+    if (!previewModalOpen) return;
+    const canvas = modalCanvasRef.current;
+    if (!canvas) return;
+    renderCardToCanvas(canvas, state, 1);
+  }, [previewModalOpen, state, fontsReady]);
 
   // Ensure Google Fonts are loaded before final canvas render
   useEffect(() => {
@@ -304,6 +384,8 @@ export default function App() {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+      if (justUploadedTimerRef.current) window.clearTimeout(justUploadedTimerRef.current);
+      if (modeSwitchTimerRef.current) window.clearTimeout(modeSwitchTimerRef.current);
     };
   }, []);
 
@@ -426,6 +508,16 @@ export default function App() {
             : nextHeadline.trim() || defaultHead;
         }
 
+        // Preserve user's manually dragged signature unless it collides with the template's top hero zone
+        const isTracesHero = tpl.id === 'ny-2027-traces' && prev.sigY < 0.52;
+        const keepDraggedSig =
+          !isEmbedded && !wasEmbedded && sigManuallyPositionedRef.current && !isTracesHero;
+        const nextSigX = keepDraggedSig ? prev.sigX : tpl.defaultSigX;
+        const nextSigY = keepDraggedSig ? prev.sigY : tpl.defaultSigY;
+        if (!keepDraggedSig) {
+          sigManuallyPositionedRef.current = false;
+        }
+
         return {
           ...prev,
           cardMode: tpl.mode || prev.cardMode,
@@ -440,8 +532,8 @@ export default function App() {
           textAlign: tpl.defaultAlign,
           textX: tpl.defaultTextX,
           textY: tpl.defaultTextY,
-          sigX: tpl.defaultSigX,
-          sigY: tpl.defaultSigY,
+          sigX: nextSigX,
+          sigY: nextSigY,
           salutationSize: tpl.defaultBodySize ?? 1,
           headlineSize: tpl.defaultHeadlineSize ?? 1,
           bodySize: tpl.defaultBodySize ?? 1,
@@ -482,6 +574,11 @@ export default function App() {
   const handleModeChange = useCallback(
     (nextMode: CardMode) => {
       if (nextMode === state.cardMode) return;
+      setSwitchingMode(true);
+      if (modeSwitchTimerRef.current) window.clearTimeout(modeSwitchTimerRef.current);
+      modeSwitchTimerRef.current = window.setTimeout(() => {
+        setSwitchingMode(false);
+      }, 420);
       commitState((prev) => {
         // Snapshot current mode's template & copy so switching back restores it intact
         savedPerModeRef.current[prev.cardMode] = {
@@ -523,7 +620,8 @@ export default function App() {
           ? convertScript('感謝過去一年的信任與支持，\n敬祝 2027 三陽開泰、順遂平安。', prev.scriptMode)
           : convertScript('感謝過去一年的信任與支持，\n願來年業績長紅、順遂平安。', prev.scriptMode);
 
-        // Preserve user's entered recipient (salutation), signature & typography style settings
+        // Preserve user's entered recipient (salutation), signature & typography style settings,
+        // while ALWAYS matching text contrast to the target template (never force gold onto light cards)
         return {
           ...prev,
           cardMode: nextMode,
@@ -536,18 +634,18 @@ export default function App() {
           overlayTint: cached?.overlayTint ?? (targetTpl.isDark ? 'dark' : 'light'),
           headline: cached?.headline ?? defaultHeadline,
           body: cached?.body ?? defaultBody,
-          textColor: cached?.textColor ?? (isNy ? '#E8C96D' : targetTpl.defaultTextColor),
-          accentColor: cached?.accentColor ?? (isNy ? '#D6B87A' : targetTpl.defaultAccentColor),
+          textColor: cached?.textColor ?? targetTpl.defaultTextColor,
+          accentColor: cached?.accentColor ?? targetTpl.defaultAccentColor,
           textX: cached?.textX ?? targetTpl.defaultTextX,
           textY: cached?.textY ?? targetTpl.defaultTextY,
           sigX: cached?.sigX ?? targetTpl.defaultSigX,
           sigY: cached?.sigY ?? targetTpl.defaultSigY,
           dateStampText: cached?.dateStampText ?? (isNy ? 'January 2027' : 'December 2026'),
-          showDateStamp: cached?.showDateStamp ?? (isNy ? true : targetTpl.defaultShowDateStamp ?? false),
+          showDateStamp: cached?.showDateStamp ?? (targetTpl.defaultShowDateStamp ?? false),
           signature: {
             ...prev.signature,
             tintColor:
-              cached?.sigTintColor ?? (isNy ? '#E8C96D' : targetTpl.defaultSigColor ?? targetTpl.defaultTextColor),
+              cached?.sigTintColor ?? targetTpl.defaultSigColor ?? targetTpl.defaultTextColor,
           },
         };
       });
@@ -560,23 +658,24 @@ export default function App() {
     [allTemplates, commitState, notify, state.cardMode]
   );
 
-  const handleUploadCustomImage = useCallback(
-    (dataUrl: string, fileName: string) => {
+  const handleUseOnceCustomImage = useCallback(
+    (dataUrl: string, fileName: string, ratio: AspectRatioId, isDark: boolean) => {
       commitState((prev) => ({
         ...prev,
         customImageUrl: dataUrl,
         customImageName: fileName,
         customImageFit: 'cover',
-        overlayOpacity: Math.max(prev.overlayOpacity, 0.22),
-        overlayTint: 'dark',
-        textColor: '#FBF8F1',
-        textShadow: true,
+        aspectRatio: ratio,
+        overlayOpacity: isDark ? Math.max(prev.overlayOpacity, 0.14) : 0.08,
+        overlayTint: isDark ? 'dark' : 'light',
+        textColor: isDark ? '#FBF8F1' : '#1B2420',
+        textShadow: isDark,
         signature: {
           ...prev.signature,
-          tintColor: '#FBF8F1',
+          tintColor: isDark ? '#FBF8F1' : '#1B2420',
         },
       }));
-      notify('已套用自訂底稿，可微調遮罩與文字顏色。');
+      notify('已套用這一次（未存入「我的上傳」），可隨時點「存入『我的上傳』」保留。');
     },
     [commitState, notify]
   );
@@ -613,36 +712,79 @@ export default function App() {
 
       const firstItem = items[0];
       const firstCardTpl = toCardTemplate(firstItem);
+      const savedModeLabel = firstItem.mode === 'new-year-2027' ? '2027 新年卡' : '聖誕卡';
+
+      // Highlight newly uploaded cards for 3 seconds
+      const uploadedIds = items.map((it) => it.id);
+      setJustUploadedIds(uploadedIds);
+      if (justUploadedTimerRef.current) window.clearTimeout(justUploadedTimerRef.current);
+      justUploadedTimerRef.current = window.setTimeout(() => {
+        setJustUploadedIds([]);
+      }, 3000);
+
       handleSelectTemplate(firstCardTpl);
 
-      if (items.length > 1) {
-        notify(
-          firstItem.officialVariant === 'chairman'
-            ? `已批次新增 ${items.length} 張自訂落詞版，並前往 Step 4 下載與分享`
-            : `已批次新增 ${items.length} 張預設底稿，並已套用「${firstItem.name}」`
-        );
-      } else if (firstItem.officialVariant !== 'chairman') {
-        notify(`已新增「${firstItem.name}」為預設底稿並套用`);
+      if (firstItem.officialVariant !== 'chairman') {
+        setActiveTab('template');
+        setScrollToMyUploadNonce((n) => n + 1);
       }
+
+      const toastMsg =
+        items.length > 1
+          ? `已加入 ${savedModeLabel}「我的上傳」共 ${items.length} 張`
+          : `已加入 ${savedModeLabel}「我的上傳」第 1 張`;
+
+      notify(toastMsg, {
+        label: '查看',
+        onClick: () => jumpToMyUploads(),
+      });
       return true;
     },
-    [customTemplates, handleSelectTemplate, notify]
+    [customTemplates, handleSelectTemplate, jumpToMyUploads, notify]
+  );
+
+  const handleRenameTemplate = useCallback(
+    (id: string, nextName: string) => {
+      const cleaned = nextName.trim().slice(0, 24);
+      if (!cleaned) return;
+      const nextList = customTemplates.map((item) =>
+        item.id === id ? { ...item, name: cleaned } : item
+      );
+      if (!saveCustomTemplates(nextList)) {
+        notify('重新命名失敗，瀏覽器儲存空間不足。');
+        return;
+      }
+      const nextCardTemplates = [...nextList]
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .map(toCardTemplate);
+      setCustomTemplatesRegistry(nextCardTemplates);
+      setCustomTemplates(nextList);
+      notify(`已將底稿重新命名為「${cleaned}」`);
+    },
+    [customTemplates, notify]
   );
 
   const handleDeleteTemplate = useCallback(
     (id: string) => {
       const isCustom = id.startsWith('custom_tpl_');
+      const targetCustomItem = isCustom
+        ? customTemplates.find((item) => item.id === id)
+        : undefined;
       const targetName =
-        allTemplates.find((t) => t.id === id)?.name || '預設底稿';
+        targetCustomItem?.name ||
+        allTemplates.find((t) => t.id === id)?.name ||
+        '預設底稿';
 
       let nextRemaining: CardTemplate[] = [];
       if (isCustom) {
         const nextCustom = customTemplates.filter((item) => item.id !== id);
         saveCustomTemplates(nextCustom);
-        const nextCustomCards = nextCustom.map(toCardTemplate);
+        const nextCustomCards = [...nextCustom]
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          .map(toCardTemplate);
         setCustomTemplatesRegistry(nextCustomCards);
         setCustomTemplates(nextCustom);
-        nextRemaining = [...visibleBuiltInTemplates, ...nextCustomCards];
+        nextRemaining = [...nextCustomCards, ...visibleBuiltInTemplates];
       } else {
         const nextHidden = hiddenTemplateIds.includes(id)
           ? hiddenTemplateIds
@@ -650,8 +792,8 @@ export default function App() {
         saveHiddenTemplateIds(nextHidden);
         setHiddenTemplateIds(nextHidden);
         nextRemaining = [
-          ...DEFAULT_TEMPLATES.filter((t) => !nextHidden.includes(t.id)),
           ...customCardTemplates,
+          ...DEFAULT_TEMPLATES.filter((t) => !nextHidden.includes(t.id)),
         ];
       }
 
@@ -676,11 +818,33 @@ export default function App() {
         }
       }
 
-      notify(
-        isCustom
-          ? `已刪除自訂底稿「${targetName}」`
-          : `已移除預設底稿「${targetName}」，可隨時點「恢復預設底稿」還原`
-      );
+      notify(`已移除底稿「${targetName}」`, {
+        label: '復原',
+        onClick: () => {
+          if (isCustom && targetCustomItem) {
+            setCustomTemplates((prev) => {
+              const restored = prev.some((it) => it.id === targetCustomItem.id)
+                ? prev
+                : [targetCustomItem, ...prev];
+              saveCustomTemplates(restored);
+              setCustomTemplatesRegistry(
+                [...restored]
+                  .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+                  .map(toCardTemplate)
+              );
+              return restored;
+            });
+            notify(`已復原「${targetName}」至「我的上傳」`);
+          } else {
+            setHiddenTemplateIds((prev) => {
+              const next = prev.filter((hid) => hid !== id);
+              saveHiddenTemplateIds(next);
+              return next;
+            });
+            notify(`已復原預設底稿「${targetName}」`);
+          }
+        },
+      });
     },
     [
       allTemplates,
@@ -775,6 +939,9 @@ export default function App() {
           dragSnapshotTakenRef.current = false;
         }, 450);
       }
+      if (target === 'sig') {
+        sigManuallyPositionedRef.current = true;
+      }
       setState((prev) =>
         target === 'text'
           ? { ...prev, textX: x, textY: y }
@@ -785,6 +952,7 @@ export default function App() {
   );
 
   const handleResetLayout = useCallback(() => {
+    sigManuallyPositionedRef.current = false;
     const tpl =
       allTemplates.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
     commitState((prev) => ({
@@ -1046,9 +1214,8 @@ export default function App() {
           fontsReady={fontsReady}
           canUndo={history.length > 0}
           drafts={drafts}
-          templates={allTemplates}
-          hiddenDefaultCount={hiddenTemplateIds.length}
           isChairmanCard={isChairmanCard}
+          switchingMode={switchingMode}
           onModeChange={handleModeChange}
           onGoToShare={() => guideToShare(true)}
           onUndo={handleUndo}
@@ -1056,21 +1223,18 @@ export default function App() {
           onRatioChange={handleRatioChange}
           onArtStyleChange={handleArtStyleChange}
           onToggleScript={handleToggleScript}
-          onSelectTemplate={handleSelectTemplate}
-          onOpenUploadDefault={() => handleOpenUploadDefault()}
-          onDeleteTemplate={handleDeleteTemplate}
-          onRestoreDefaults={handleRestoreDefaults}
           onUpdatePosition={handleUpdatePosition}
           onSaveDraft={handleSaveDraft}
           onLoadDraft={handleLoadDraft}
           onDeleteDraft={handleDeleteDraft}
+          onOpenPreviewModal={() => setPreviewModalOpen(true)}
           onCanvasRendered={syncMiniPreview}
         />
 
-        {/* Right Inspector Sidebar */}
+        {/* Right Inspector Sidebar (Top on mobile so Step 1 sits first) */}
         <aside
           ref={asideRef}
-          className={`scroll-mt-14 w-full lg:w-[420px] xl:w-[448px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l flex flex-col lg:h-[calc(100vh-3.5rem)] lg:sticky lg:top-14 transition-shadow duration-300 ${
+          className={`order-1 lg:order-2 scroll-mt-14 w-full lg:w-[420px] xl:w-[448px] shrink-0 bg-white border-b lg:border-b-0 lg:border-l flex flex-col lg:h-[calc(100vh-3.5rem)] lg:sticky lg:top-14 transition-shadow duration-300 ${
             highlightShare
               ? 'border-[#8E1F2A] ring-2 ring-inset ring-[#8E1F2A]/30'
               : 'border-[#E2E5E1]'
@@ -1119,48 +1283,63 @@ export default function App() {
               })}
             </div>
 
-            {/* Narrow-viewport live mini-preview for Step 2 & Step 3 */}
-            {(activeTab === 'greeting' || activeTab === 'text') && (
-              <div className="lg:hidden border-b border-[#E2E5E1] bg-[#F4F5F2]/95 px-3.5 py-2">
+            {/* Narrow-viewport sticky live preview for Step 1–3 (>=50% screen width for clear overlap checks) */}
+            {activeTab !== 'share' && (
+              <div className="lg:hidden border-b border-[#E2E5E1] bg-[#F4F5F2]/95 px-3.5 py-2.5">
                 {miniPreviewOpen ? (
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-start gap-3">
                     <button
                       type="button"
-                      onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                      className="shrink-0 rounded-[4px] overflow-hidden border border-[#D4D8D2] shadow-xs cursor-pointer"
+                      onClick={() => setPreviewModalOpen(true)}
+                      className="relative shrink-0 rounded-[5px] overflow-hidden border border-[#CFD4CE] shadow-sm cursor-pointer w-[54vw] max-w-[228px]"
                       style={{
-                        height: '84px',
                         aspectRatio: state.aspectRatio === '3:4' ? '3 / 4' : '1 / 1',
+                        maxHeight: '228px',
                       }}
-                      title="回到頂部檢視大圖"
-                      aria-label="回到頂部檢視完整賀卡預覽"
+                      title="點擊放大檢視賀卡"
+                      aria-label="放大檢視即時賀卡預覽"
                     >
                       <canvas ref={miniCanvasRef} className="block w-full h-full" />
+                      <span className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-[#151B18]/75 text-white flex items-center justify-center shadow-xs">
+                        <Maximize2 className="w-3 h-3" />
+                      </span>
                     </button>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#151B18]">
-                        <Eye className="w-3.5 h-3.5 text-[#8E1F2A] shrink-0" />
-                        <span>即時預覽</span>
+                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-2 pt-0.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#151B18]">
+                          <Eye className="w-3.5 h-3.5 text-[#8E1F2A] shrink-0" />
+                          <span>即時預覽</span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-[#646D67]">
+                          可直接看清文字與重疊，點圖可全螢幕放大。
+                        </p>
                       </div>
-                      <p className="text-[11px] leading-snug text-[#646D67]">
-                        修改文字與樣式會立即反映。點左側縮圖可回頂部檢視大圖。
-                      </p>
+                      <div className="flex flex-col gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewModalOpen(true)}
+                          className="w-full inline-flex items-center justify-center gap-1 px-2 py-2 text-[11px] font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] rounded-md cursor-pointer"
+                        >
+                          <Maximize2 className="w-3 h-3" />
+                          <span>放大檢視</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMiniPreviewOpen(false)}
+                          className="w-full inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#4A524C] hover:text-[#151B18] bg-white border border-[#DCE0DA] rounded-md cursor-pointer"
+                          aria-label="收合即時預覽"
+                        >
+                          <span>收合</span>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setMiniPreviewOpen(false)}
-                      className="inline-flex items-center gap-0.5 px-2 py-1.5 text-[11px] font-medium text-[#4A524C] hover:text-[#151B18] bg-white border border-[#DCE0DA] rounded-md shrink-0 cursor-pointer"
-                      aria-label="收合即時預覽"
-                    >
-                      <span>收合</span>
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setMiniPreviewOpen(true)}
-                    className="w-full flex items-center justify-between text-xs font-medium text-[#4A524C] hover:text-[#151B18] py-0.5 cursor-pointer"
+                    className="w-full flex items-center justify-between text-xs font-medium text-[#4A524C] hover:text-[#151B18] py-1 cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <Eye className="w-3.5 h-3.5 text-[#8E1F2A]" />
@@ -1215,13 +1394,17 @@ export default function App() {
               <TemplatePanel
                 state={state}
                 templates={allTemplates}
+                customMetaMap={customMetaMap}
+                justUploadedIds={justUploadedIds}
+                scrollToMyUploadNonce={scrollToMyUploadNonce}
+                switchingMode={switchingMode}
                 hiddenDefaultCount={hiddenTemplateIds.length}
                 onModeChange={handleModeChange}
                 onSelectTemplate={handleSelectTemplate}
-                onUploadCustomImage={handleUploadCustomImage}
                 onClearCustomImage={handleClearCustomImage}
                 onOpenUploadDefault={handleOpenUploadDefault}
                 onDeleteTemplate={handleDeleteTemplate}
+                onRenameTemplate={handleRenameTemplate}
                 onRestoreDefaults={handleRestoreDefaults}
                 onPatch={handlePatch}
                 onGoToShare={() => guideToShare(true)}
@@ -1333,15 +1516,74 @@ export default function App() {
         initialFileName={uploadDefaultModal.initialFileName}
         onClose={() => setUploadDefaultModal({ open: false })}
         onSave={handleSaveCustomTemplate}
+        onUseOnce={handleUseOnceCustomImage}
       />
 
-      {/* Subtle transient feedback toast */}
+      {/* Enlarged Lightbox Preview Modal for Clear Text/Overlap Inspection */}
+      {previewModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 bg-[#151B18]/80 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="放大預覽賀卡"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewModalOpen(false);
+          }}
+        >
+          <div className="relative w-full max-w-[min(92vw,760px)] flex flex-col items-center gap-3">
+            <div className="w-full flex items-center justify-between text-white">
+              <span className="text-xs font-medium opacity-90">
+                放大預覽 · {state.aspectRatio}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewModalOpen(false)}
+                aria-label="關閉放大預覽"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div
+              className="w-full max-h-[78vh] flex items-center justify-center"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setPreviewModalOpen(false);
+              }}
+            >
+              <canvas
+                ref={modalCanvasRef}
+                className="max-w-full max-h-[78vh] w-auto h-auto rounded-[4px] shadow-2xl"
+                style={{ aspectRatio: state.aspectRatio === '3:4' ? '3 / 4' : '1 / 1' }}
+              />
+            </div>
+            <p className="text-[11px] text-white/75">
+              點擊空白處或右上角「×」關閉預覽
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Actionable feedback toast (supports 查看 / 復原 buttons) */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-4 py-2.5 bg-[#151B18] text-white text-xs font-medium leading-relaxed text-center rounded-md shadow-lg"
+          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-4 py-2.5 bg-[#151B18] text-white text-xs font-medium leading-relaxed rounded-md shadow-lg flex items-center gap-3"
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction;
+                setToast(null);
+                if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+                fn?.();
+              }}
+              className="px-2 py-1 text-[11px] font-semibold text-[#F8E7B2] hover:text-white bg-white/12 hover:bg-white/20 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
     </div>
