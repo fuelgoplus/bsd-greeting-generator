@@ -57,7 +57,12 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
     <div className="space-y-7">
       {/* Personal Text Fields */}
       <div className="space-y-4">
-        <h2 className="text-sm font-semibold text-[#151B18]">Step 3: 加上個人簽名</h2>
+        <div>
+          <h2 className="text-sm font-semibold text-[#151B18] mb-1">Step 3: 加上個人簽名</h2>
+          <p className="text-xs text-[#646D67]">
+            以下欄位皆可手動修改、替換詞組，或直接清空刪除賀詞（留白即不顯示）；也可回 Step 2 套用其他範本。
+          </p>
+        </div>
 
         <div className="space-y-1.5">
           <label htmlFor="field-salutation" className="text-xs font-medium text-[#4A524C]">
@@ -69,8 +74,28 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             value={state.salutation}
             onChange={(e) => onPatch({ salutation: e.target.value })}
             placeholder="例如：親愛的小林、"
-            className="w-full px-3 py-2 text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors"
+            className="w-full px-3 py-2 text-base sm:text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors"
           />
+          <div className="pt-1 space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="salutation-size-slider" className="text-[#4A524C]">
+                收件人稱謂字體大小
+              </label>
+              <span className="text-[#767F79] tabular-nums">
+                {Math.round((state.salutationSize ?? state.bodySize) * 100)}%
+              </span>
+            </div>
+            <input
+              id="salutation-size-slider"
+              type="range"
+              min={0.6}
+              max={1.6}
+              step={0.01}
+              value={Math.min(1.6, Math.max(0.6, state.salutationSize ?? state.bodySize))}
+              onChange={(e) => onPatch({ salutationSize: parseFloat(e.target.value) })}
+              className="studio-slider w-full"
+            />
+          </div>
         </div>
 
         <div className="space-y-1.5">
@@ -82,8 +107,12 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             type="text"
             value={state.headline}
             onChange={(e) => onPatch({ headline: e.target.value })}
-            placeholder="例如：聖誕快樂，平安喜樂"
-            className="w-full px-3 py-2 text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors"
+            placeholder={
+              state.cardMode === 'new-year-2027'
+                ? '例如：新年快樂，萬事如意'
+                : '例如：聖誕快樂，平安喜樂'
+            }
+            className="w-full px-3 py-2 text-base sm:text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors"
           />
         </div>
 
@@ -97,7 +126,7 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             value={state.body}
             onChange={(e) => onPatch({ body: e.target.value })}
             placeholder="寫下你想對收件人說的祝福..."
-            className="w-full px-3 py-2 text-sm leading-relaxed bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors resize-y"
+            className="w-full px-3 py-2 text-base sm:text-sm leading-relaxed bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A] transition-colors resize-y"
           />
         </div>
       </div>
@@ -179,7 +208,7 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
                       signature: { ...state.signature, tintColor: swatch.value },
                     })
                   }
-                  className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
+                  className={`w-7 h-7 sm:w-6 sm:h-6 rounded-full border transition-transform cursor-pointer ${
                     active ? 'scale-110 ring-2 ring-[#8E1F2A] ring-offset-1' : 'hover:scale-105'
                   }`}
                   style={{
@@ -191,7 +220,7 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             })}
             <label
               title="自訂顏色"
-              className="relative w-6 h-6 rounded-full overflow-hidden border border-[#CFD4CE] cursor-pointer ml-0.5 flex items-center justify-center bg-[conic-gradient(#c33,#e9b,#396,#36c,#c33)]"
+              className="relative w-7 h-7 sm:w-6 sm:h-6 rounded-full overflow-hidden border border-[#CFD4CE] cursor-pointer ml-0.5 flex items-center justify-center bg-[conic-gradient(#c33,#e9b,#396,#36c,#c33)]"
             >
               <input
                 type="color"
@@ -220,10 +249,10 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             </div>
             <input
               type="range"
-              min={0.65}
-              max={1.45}
-              step={0.05}
-              value={state.headlineSize}
+              min={0.5}
+              max={1.6}
+              step={0.01}
+              value={Math.min(1.6, Math.max(0.5, state.headlineSize))}
               onChange={(e) => onPatch({ headlineSize: parseFloat(e.target.value) })}
               className="studio-slider w-full"
             />
@@ -238,10 +267,10 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
             </div>
             <input
               type="range"
-              min={0.75}
-              max={1.4}
-              step={0.05}
-              value={state.bodySize}
+              min={0.6}
+              max={1.5}
+              step={0.01}
+              value={Math.min(1.5, Math.max(0.6, state.bodySize))}
               onChange={(e) => onPatch({ bodySize: parseFloat(e.target.value) })}
               className="studio-slider w-full"
             />
@@ -302,8 +331,8 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
               type="text"
               value={state.dateStampText}
               onChange={(e) => onPatch({ dateStampText: e.target.value })}
-              placeholder="December 2026"
-              className="w-full px-3 py-1.5 text-xs bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
+              placeholder={state.cardMode === 'new-year-2027' ? 'January 2027' : 'December 2026'}
+              className="w-full px-3 py-1.5 text-base sm:text-xs bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
             />
           )}
         </div>
@@ -350,7 +379,7 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
                 value={state.signature.typedName}
                 onChange={(e) => onPatchSignature({ typedName: e.target.value })}
                 placeholder="你的名字"
-                className="w-full px-3 py-2 text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
+                className="w-full px-3 py-2 text-base sm:text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
               />
             </div>
             <div className="space-y-1">
@@ -363,7 +392,7 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
                 value={state.signature.typedSubtitle}
                 onChange={(e) => onPatchSignature({ typedSubtitle: e.target.value })}
                 placeholder="敬賀"
-                className="w-full px-3 py-2 text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
+                className="w-full px-3 py-2 text-base sm:text-sm bg-[#FAFBF9] border border-[#E2E5E1] rounded-md text-[#151B18] focus:outline-none focus:border-[#8E1F2A]"
               />
             </div>
           </div>
@@ -471,10 +500,10 @@ export const TextSignaturePanel: React.FC<TextSignaturePanelProps> = ({
           </div>
           <input
             type="range"
-            min={0.6}
+            min={0.5}
             max={1.7}
-            step={0.05}
-            value={state.signature.scale}
+            step={0.01}
+            value={Math.min(1.7, Math.max(0.5, state.signature.scale))}
             onChange={(e) =>
               onPatchSignature({ scale: parseFloat(e.target.value) })
             }

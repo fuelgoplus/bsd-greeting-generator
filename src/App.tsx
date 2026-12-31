@@ -1,7 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Download,
+  Eye,
+} from 'lucide-react';
+import {
+  ART_STYLE_OPTIONS,
+  ArtStyleId,
   AspectRatioId,
+  CardMode,
   CardState,
   CardTemplate,
   createInitialCardState,
@@ -9,6 +21,7 @@ import {
   EditorTab,
   GreetingPreset,
   SavedDraft,
+  ScriptMode,
   SignatureData,
 } from './data/presets';
 import { CardStage } from './components/CardStage';
@@ -16,7 +29,17 @@ import { TemplatePanel } from './components/TemplatePanel';
 import { GreetingPanel } from './components/GreetingPanel';
 import { TextSignaturePanel } from './components/TextSignaturePanel';
 import { ExportFormat, SharePanel } from './components/SharePanel';
-import { renderCardToCanvas } from './utils/cardRenderer';
+import { UploadDefaultModal } from './components/UploadDefaultModal';
+import { renderCardToCanvas, setCustomTemplatesRegistry } from './utils/cardRenderer';
+import {
+  loadCustomTemplates,
+  loadHiddenTemplateIds,
+  saveCustomTemplates,
+  saveHiddenTemplateIds,
+  StoredCustomTemplate,
+  toCardTemplate,
+} from './utils/customTemplateStorage';
+import { convertScript } from './utils/scriptConverter';
 
 const STORAGE_STATE_KEY = 'winter_card_atelier_state_v3';
 const STORAGE_DRAFTS_KEY = 'winter_card_atelier_drafts_v1';
@@ -37,10 +60,26 @@ function safeLoadInitialState(): CardState {
     const rawSigMode = (parsed.signature as { mode?: string } | undefined)?.mode;
     const safeSigMode = rawSigMode === 'image' ? 'image' : 'typed';
     const safeRatio: AspectRatioId = parsed.aspectRatio === '3:4' ? '3:4' : '1:1';
+    const validStyles = new Set(ART_STYLE_OPTIONS.map((o) => o.id));
+    const safeArtStyle: ArtStyleId =
+      parsed.artStyle && validStyles.has(parsed.artStyle) ? parsed.artStyle : 'original';
+    const safeScriptMode: ScriptMode =
+      parsed.scriptMode === 'simplified' ? 'simplified' : 'traditional';
+    const safeCardMode: CardMode =
+      parsed.cardMode === 'new-year-2027' ? 'new-year-2027' : 'christmas';
     return {
       ...fallback,
       ...parsed,
+      cardMode: safeCardMode,
       aspectRatio: safeRatio,
+      artStyle: safeArtStyle,
+      scriptMode: safeScriptMode,
+      salutationSize:
+        typeof parsed.salutationSize === 'number'
+          ? parsed.salutationSize
+          : typeof parsed.bodySize === 'number'
+          ? parsed.bodySize
+          : fallback.salutationSize,
       signature: {
         ...fallback.signature,
         ...(parsed.signature || {}),
@@ -77,11 +116,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<EditorTab>('template');
   const [fontsReady, setFontsReady] = useState(false);
   const [drafts, setDrafts] = useState<SavedDraft[]>(() => safeLoadDrafts());
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('jpeg');
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [highlightShare, setHighlightShare] = useState(false);
+  const [miniPreviewOpen, setMiniPreviewOpen] = useState(true);
   const dragSnapshotTakenRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const miniCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const savedEditableContentRef = useRef<{
     salutation: string;
     headline: string;
@@ -91,6 +137,67 @@ export default function App() {
     uploadedDataUrl: string;
     sigMode: SignatureData['mode'];
   } | null>(null);
+  const savedPerModeRef = useRef<
+    Partial<
+      Record<
+        CardMode,
+        {
+          templateId: string;
+          headline: string;
+          body: string;
+          textColor: string;
+          accentColor: string;
+          sigTintColor: string;
+          dateStampText: string;
+          showDateStamp: boolean;
+          textX: number;
+          textY: number;
+          sigX: number;
+          sigY: number;
+          overlayOpacity: number;
+          overlayTint: 'dark' | 'light';
+          frameStyle: CardState['frameStyle'];
+          aspectRatio: AspectRatioId;
+        }
+      >
+    >
+  >({});
+
+  const [customTemplates, setCustomTemplates] = useState<StoredCustomTemplate[]>(() =>
+    loadCustomTemplates()
+  );
+  const [hiddenTemplateIds, setHiddenTemplateIds] = useState<string[]>(() =>
+    loadHiddenTemplateIds()
+  );
+  const [uploadDefaultModal, setUploadDefaultModal] = useState<{
+    open: boolean;
+    initialImageUrl?: string | null;
+    initialFileName?: string | null;
+  }>({ open: false });
+
+  const customCardTemplates = useMemo(
+    () =>
+      [...customTemplates]
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .map(toCardTemplate),
+    [customTemplates]
+  );
+  const visibleBuiltInTemplates = useMemo(
+    () => DEFAULT_TEMPLATES.filter((t) => !hiddenTemplateIds.includes(t.id)),
+    [hiddenTemplateIds]
+  );
+  const allTemplates = useMemo(
+    () => [...customCardTemplates, ...visibleBuiltInTemplates],
+    [customCardTemplates, visibleBuiltInTemplates]
+  );
+
+  // Keep renderer registry immediately synchronized so cold-start & exports find custom defaults
+  setCustomTemplatesRegistry(customCardTemplates);
+
+  const currentTemplate =
+    allTemplates.find((t) => t.id === state.templateId) ||
+    DEFAULT_TEMPLATES.find((t) => t.id === state.templateId);
+  const isChairmanCard = Boolean(currentTemplate?.hasEmbeddedSignature && !state.customImageUrl);
 
   const currentStepIndex = NAV_TABS.findIndex((t) => t.id === activeTab);
   const prevStep = currentStepIndex > 0 ? NAV_TABS[currentStepIndex - 1] : null;
@@ -104,6 +211,26 @@ export default function App() {
     panelScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const guideToShare = useCallback(
+    (pulse = false) => {
+      setActiveTab('share');
+      panelScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      if (pulse) {
+        setHighlightShare(true);
+        if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          setHighlightShare(false);
+        }, 1800);
+      }
+      if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
+        window.requestAnimationFrame(() => {
+          asideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    },
+    []
+  );
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -111,6 +238,33 @@ export default function App() {
       setToast(null);
     }, 2800);
   }, []);
+
+  const syncMiniPreview = useCallback((source: HTMLCanvasElement) => {
+    sourceCanvasRef.current = source;
+    const mini = miniCanvasRef.current;
+    if (!mini || source.width === 0 || source.height === 0) return;
+    const targetH = 192;
+    const targetW = Math.max(1, Math.round((source.width / source.height) * targetH));
+    if (mini.width !== targetW || mini.height !== targetH) {
+      mini.width = targetW;
+      mini.height = targetH;
+    }
+    const ctx = mini.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      miniPreviewOpen &&
+      (activeTab === 'greeting' || activeTab === 'text') &&
+      sourceCanvasRef.current
+    ) {
+      syncMiniPreview(sourceCanvasRef.current);
+    }
+  }, [activeTab, miniPreviewOpen, state.aspectRatio, syncMiniPreview]);
 
   // Ensure Google Fonts are loaded before final canvas render
   useEffect(() => {
@@ -144,6 +298,14 @@ export default function App() {
       }
     }
   }, [state]);
+
+  // Cleanup transient timers on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
 
   // Persist drafts gallery
   useEffect(() => {
@@ -195,7 +357,7 @@ export default function App() {
   const handleSelectTemplate = useCallback(
     (tpl: CardTemplate) => {
       commitState((prev) => {
-        const prevTpl = DEFAULT_TEMPLATES.find((t) => t.id === prev.templateId);
+        const prevTpl = allTemplates.find((t) => t.id === prev.templateId);
         const wasEmbedded = Boolean(prevTpl?.hasEmbeddedSignature && !prev.customImageUrl);
         const isEmbedded = Boolean(tpl.hasEmbeddedSignature);
 
@@ -238,23 +400,35 @@ export default function App() {
           if (wasEmbedded) {
             const restored = savedEditableContentRef.current;
             const fallback = createInitialCardState();
+            const isNy = (tpl.mode || prev.cardMode) === 'new-year-2027';
             nextSalutation = restored?.salutation ?? fallback.salutation;
-            nextHeadline = restored?.headline ?? fallback.headline;
-            nextBody = restored?.body ?? fallback.body;
+            nextHeadline =
+              restored?.headline ??
+              (isNy ? convertScript('新年快樂，萬事如意', prev.scriptMode) : fallback.headline);
+            nextBody =
+              restored?.body ??
+              (isNy
+                ? convertScript('感謝過去一年的信任與支持，\n敬祝 2027 三陽開泰、順遂平安。', prev.scriptMode)
+                : fallback.body);
             nextSigName = restored?.typedName ?? fallback.signature.typedName;
             nextSigSubtitle = restored?.typedSubtitle ?? fallback.signature.typedSubtitle;
             nextSigUpload = restored?.uploadedDataUrl ?? '';
             nextSigMode = restored?.sigMode ?? 'typed';
           }
+          const isNy = (tpl.mode || prev.cardMode) === 'new-year-2027';
+          const defaultHead = isNy
+            ? convertScript('新年快樂，萬事如意', prev.scriptMode)
+            : convertScript('聖誕快樂！', prev.scriptMode);
           nextHeadline = tpl.hasEmbeddedHeadline
             ? nextHeadline === '聖誕快樂，平安喜樂' || nextHeadline === '聖誕快樂！'
               ? ''
               : nextHeadline
-            : nextHeadline.trim() || '聖誕快樂！';
+            : nextHeadline.trim() || defaultHead;
         }
 
         return {
           ...prev,
+          cardMode: tpl.mode || prev.cardMode,
           templateId: tpl.id,
           customImageUrl: null,
           customImageName: null,
@@ -268,6 +442,7 @@ export default function App() {
           textY: tpl.defaultTextY,
           sigX: tpl.defaultSigX,
           sigY: tpl.defaultSigY,
+          salutationSize: tpl.defaultBodySize ?? 1,
           headlineSize: tpl.defaultHeadlineSize ?? 1,
           bodySize: tpl.defaultBodySize ?? 1,
           lineHeight: tpl.defaultLineHeight ?? 1.75,
@@ -291,11 +466,98 @@ export default function App() {
         };
       });
       if (tpl.hasEmbeddedSignature) {
-        goToTab('share');
-        notify('已套用董事長落詞版，已直接前往 Step 4 下載或分享圖檔。');
+        guideToShare(true);
+        notify(
+          tpl.id.startsWith('custom_tpl_')
+            ? '已套用自訂落詞版，已為你前往 Step 4 下載與分享。'
+            : tpl.mode === 'new-year-2027'
+            ? '已套用 2027 新年董事長落詞版，已為你前往 Step 4 下載與分享。'
+            : '已套用董事長落詞版，已為你前往 Step 4 下載與分享。'
+        );
       }
     },
-    [commitState, goToTab, notify]
+    [allTemplates, commitState, guideToShare, notify]
+  );
+
+  const handleModeChange = useCallback(
+    (nextMode: CardMode) => {
+      if (nextMode === state.cardMode) return;
+      commitState((prev) => {
+        // Snapshot current mode's template & copy so switching back restores it intact
+        savedPerModeRef.current[prev.cardMode] = {
+          templateId: prev.templateId,
+          headline: prev.headline,
+          body: prev.body,
+          textColor: prev.textColor,
+          accentColor: prev.accentColor,
+          sigTintColor: prev.signature.tintColor,
+          dateStampText: prev.dateStampText,
+          showDateStamp: prev.showDateStamp,
+          textX: prev.textX,
+          textY: prev.textY,
+          sigX: prev.sigX,
+          sigY: prev.sigY,
+          overlayOpacity: prev.overlayOpacity,
+          overlayTint: prev.overlayTint,
+          frameStyle: prev.frameStyle,
+          aspectRatio: prev.aspectRatio,
+        };
+
+        const cached = savedPerModeRef.current[nextMode];
+        const fallbackTpl =
+          allTemplates.find(
+            (t) =>
+              t.group === 'official' &&
+              (t.mode || 'christmas') === nextMode &&
+              t.officialVariant !== 'chairman'
+          ) || DEFAULT_TEMPLATES[0];
+
+        const targetTpl =
+          (cached && allTemplates.find((t) => t.id === cached.templateId)) || fallbackTpl;
+
+        const isNy = nextMode === 'new-year-2027';
+        const defaultHeadline = isNy
+          ? convertScript('新年快樂，萬事如意', prev.scriptMode)
+          : convertScript('聖誕快樂！', prev.scriptMode);
+        const defaultBody = isNy
+          ? convertScript('感謝過去一年的信任與支持，\n敬祝 2027 三陽開泰、順遂平安。', prev.scriptMode)
+          : convertScript('感謝過去一年的信任與支持，\n願來年業績長紅、順遂平安。', prev.scriptMode);
+
+        // Preserve user's entered recipient (salutation), signature & typography style settings
+        return {
+          ...prev,
+          cardMode: nextMode,
+          templateId: targetTpl.id,
+          customImageUrl: null,
+          customImageName: null,
+          aspectRatio: cached?.aspectRatio ?? targetTpl.recommendedRatio,
+          frameStyle: cached?.frameStyle ?? targetTpl.defaultFrame,
+          overlayOpacity: cached?.overlayOpacity ?? targetTpl.defaultOverlay,
+          overlayTint: cached?.overlayTint ?? (targetTpl.isDark ? 'dark' : 'light'),
+          headline: cached?.headline ?? defaultHeadline,
+          body: cached?.body ?? defaultBody,
+          textColor: cached?.textColor ?? (isNy ? '#E8C96D' : targetTpl.defaultTextColor),
+          accentColor: cached?.accentColor ?? (isNy ? '#D6B87A' : targetTpl.defaultAccentColor),
+          textX: cached?.textX ?? targetTpl.defaultTextX,
+          textY: cached?.textY ?? targetTpl.defaultTextY,
+          sigX: cached?.sigX ?? targetTpl.defaultSigX,
+          sigY: cached?.sigY ?? targetTpl.defaultSigY,
+          dateStampText: cached?.dateStampText ?? (isNy ? 'January 2027' : 'December 2026'),
+          showDateStamp: cached?.showDateStamp ?? (isNy ? true : targetTpl.defaultShowDateStamp ?? false),
+          signature: {
+            ...prev.signature,
+            tintColor:
+              cached?.sigTintColor ?? (isNy ? '#E8C96D' : targetTpl.defaultSigColor ?? targetTpl.defaultTextColor),
+          },
+        };
+      });
+      notify(
+        nextMode === 'new-year-2027'
+          ? '已切換至「2027 新年卡」模式，已保留你的收件人、署名與文字樣式。'
+          : '已切換回「聖誕卡」模式，已還原原有底稿與賀詞。'
+      );
+    },
+    [allTemplates, commitState, notify, state.cardMode]
   );
 
   const handleUploadCustomImage = useCallback(
@@ -321,9 +583,123 @@ export default function App() {
 
   const handleClearCustomImage = useCallback(() => {
     const tpl =
-      DEFAULT_TEMPLATES.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
+      allTemplates.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
     handleSelectTemplate(tpl);
-  }, [handleSelectTemplate, state.templateId]);
+  }, [allTemplates, handleSelectTemplate, state.templateId]);
+
+  const handleOpenUploadDefault = useCallback(
+    (init?: { initialImageUrl?: string | null; initialFileName?: string | null }) => {
+      setUploadDefaultModal({
+        open: true,
+        initialImageUrl: init?.initialImageUrl ?? null,
+        initialFileName: init?.initialFileName ?? null,
+      });
+    },
+    []
+  );
+
+  const handleSaveCustomTemplate = useCallback(
+    (items: StoredCustomTemplate[]): boolean => {
+      if (items.length === 0) return true;
+      const nextList = [...items, ...customTemplates];
+      if (!saveCustomTemplates(nextList)) {
+        return false;
+      }
+      const nextCardTemplates = [...nextList]
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .map(toCardTemplate);
+      setCustomTemplatesRegistry(nextCardTemplates);
+      setCustomTemplates(nextList);
+
+      const firstItem = items[0];
+      const firstCardTpl = toCardTemplate(firstItem);
+      handleSelectTemplate(firstCardTpl);
+
+      if (items.length > 1) {
+        notify(
+          firstItem.officialVariant === 'chairman'
+            ? `已批次新增 ${items.length} 張自訂落詞版，並前往 Step 4 下載與分享`
+            : `已批次新增 ${items.length} 張預設底稿，並已套用「${firstItem.name}」`
+        );
+      } else if (firstItem.officialVariant !== 'chairman') {
+        notify(`已新增「${firstItem.name}」為預設底稿並套用`);
+      }
+      return true;
+    },
+    [customTemplates, handleSelectTemplate, notify]
+  );
+
+  const handleDeleteTemplate = useCallback(
+    (id: string) => {
+      const isCustom = id.startsWith('custom_tpl_');
+      const targetName =
+        allTemplates.find((t) => t.id === id)?.name || '預設底稿';
+
+      let nextRemaining: CardTemplate[] = [];
+      if (isCustom) {
+        const nextCustom = customTemplates.filter((item) => item.id !== id);
+        saveCustomTemplates(nextCustom);
+        const nextCustomCards = nextCustom.map(toCardTemplate);
+        setCustomTemplatesRegistry(nextCustomCards);
+        setCustomTemplates(nextCustom);
+        nextRemaining = [...visibleBuiltInTemplates, ...nextCustomCards];
+      } else {
+        const nextHidden = hiddenTemplateIds.includes(id)
+          ? hiddenTemplateIds
+          : [...hiddenTemplateIds, id];
+        saveHiddenTemplateIds(nextHidden);
+        setHiddenTemplateIds(nextHidden);
+        nextRemaining = [
+          ...DEFAULT_TEMPLATES.filter((t) => !nextHidden.includes(t.id)),
+          ...customCardTemplates,
+        ];
+      }
+
+      (['christmas', 'new-year-2027'] as CardMode[]).forEach((m) => {
+        if (savedPerModeRef.current[m]?.templateId === id) {
+          delete savedPerModeRef.current[m];
+        }
+      });
+
+      if (state.templateId === id) {
+        const fallback =
+          nextRemaining.find(
+            (t) =>
+              t.group === 'official' &&
+              (t.mode || 'christmas') === state.cardMode &&
+              t.officialVariant !== 'chairman'
+          ) ||
+          nextRemaining.find((t) => (t.mode || 'christmas') === state.cardMode) ||
+          nextRemaining[0];
+        if (fallback) {
+          handleSelectTemplate(fallback);
+        }
+      }
+
+      notify(
+        isCustom
+          ? `已刪除自訂底稿「${targetName}」`
+          : `已移除預設底稿「${targetName}」，可隨時點「恢復預設底稿」還原`
+      );
+    },
+    [
+      allTemplates,
+      customCardTemplates,
+      customTemplates,
+      handleSelectTemplate,
+      hiddenTemplateIds,
+      notify,
+      state.cardMode,
+      state.templateId,
+      visibleBuiltInTemplates,
+    ]
+  );
+
+  const handleRestoreDefaults = useCallback(() => {
+    saveHiddenTemplateIds([]);
+    setHiddenTemplateIds([]);
+    notify('已恢復所有內建預設底稿');
+  }, [notify]);
 
   const handleApplyPreset = useCallback(
     (preset: GreetingPreset) => {
@@ -349,6 +725,47 @@ export default function App() {
     [commitState]
   );
 
+  const handleArtStyleChange = useCallback(
+    (style: ArtStyleId) => {
+      commitState((prev) => ({
+        ...prev,
+        artStyle: style,
+      }));
+      const label = ART_STYLE_OPTIONS.find((o) => o.id === style)?.label || '原圖';
+      notify(style === 'original' ? '已恢復原圖畫風' : `已套用「${label}」畫風`);
+    },
+    [commitState, notify]
+  );
+
+  const handleToggleScript = useCallback(
+    (target: ScriptMode) => {
+      const tpl = allTemplates.find((t) => t.id === state.templateId);
+      const isEmbedded = Boolean(tpl?.hasEmbeddedSignature && !state.customImageUrl);
+
+      commitState((prev) => ({
+        ...prev,
+        scriptMode: target,
+        salutation: convertScript(prev.salutation, target),
+        headline: convertScript(prev.headline, target),
+        body: convertScript(prev.body, target),
+        signature: {
+          ...prev.signature,
+          typedName: convertScript(prev.signature.typedName, target),
+          typedSubtitle: convertScript(prev.signature.typedSubtitle, target),
+        },
+      }));
+
+      if (isEmbedded) {
+        notify(
+          `已切換賀詞選單為${target === 'simplified' ? '簡體' : '繁體'}中文（落詞版內嵌圖片文字不會變動）`
+        );
+      } else {
+        notify(`已將賀卡文字轉換為${target === 'simplified' ? '簡體' : '繁體'}中文`);
+      }
+    },
+    [allTemplates, commitState, notify, state.customImageUrl, state.templateId]
+  );
+
   const handleUpdatePosition = useCallback(
     (target: 'text' | 'sig', x: number, y: number) => {
       if (!dragSnapshotTakenRef.current) {
@@ -369,7 +786,7 @@ export default function App() {
 
   const handleResetLayout = useCallback(() => {
     const tpl =
-      DEFAULT_TEMPLATES.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
+      allTemplates.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
     commitState((prev) => ({
       ...prev,
       textX: tpl.defaultTextX,
@@ -379,7 +796,7 @@ export default function App() {
       textAlign: tpl.defaultAlign,
     }));
     notify('已重設文字與簽名位置');
-  }, [commitState, notify, state.templateId]);
+  }, [allTemplates, commitState, notify, state.templateId]);
 
   const renderExportBlob = useCallback(
     async (format: ExportFormat, scale: number): Promise<Blob | null> => {
@@ -397,20 +814,26 @@ export default function App() {
     [state]
   );
 
+  const buildExportFilename = useCallback(
+    (format: ExportFormat) => {
+      const ext = format === 'jpeg' ? 'jpg' : 'png';
+      return state.cardMode === 'new-year-2027'
+        ? `2027-new-year-card.${ext}`
+        : `2026-christmas-card.${ext}`;
+    },
+    [state.cardMode]
+  );
+
   const triggerDownload = useCallback(
-    async (format: ExportFormat = 'jpeg', scale = 1) => {
+    async (format: ExportFormat = exportFormat, scale = 1) => {
       setExporting(true);
       try {
         const blob = await renderExportBlob(format, scale);
         if (!blob) throw new Error('export failed');
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const safeTitle = (state.headline || 'christmas-card')
-          .replace(/[\\/:*?"<>|]/g, '')
-          .trim()
-          .slice(0, 28);
         a.href = url;
-        a.download = `${safeTitle || 'christmas-card'}.${format === 'jpeg' ? 'jpg' : 'png'}`;
+        a.download = buildExportFilename(format);
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -422,7 +845,7 @@ export default function App() {
         setExporting(false);
       }
     },
-    [notify, renderExportBlob, state.headline]
+    [buildExportFilename, exportFormat, notify, renderExportBlob]
   );
 
   const handleCopyImage = useCallback(async (): Promise<boolean> => {
@@ -451,12 +874,7 @@ export default function App() {
       try {
         const blob = await renderExportBlob(format, scale);
         if (!blob) return 'unsupported';
-        const ext = format === 'jpeg' ? 'jpg' : 'png';
-        const safeTitle = (state.headline || 'christmas-card')
-          .replace(/[\\/:*?"<>|]/g, '')
-          .trim()
-          .slice(0, 28);
-        const file = new File([blob], `${safeTitle || 'christmas-card'}.${ext}`, {
+        const file = new File([blob], buildExportFilename(format), {
           type: format === 'jpeg' ? 'image/jpeg' : 'image/png',
         });
         if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -475,7 +893,7 @@ export default function App() {
         setExporting(false);
       }
     },
-    [renderExportBlob, state.headline]
+    [buildExportFilename, renderExportBlob]
   );
 
   const handleSaveDraft = useCallback(async () => {
@@ -483,9 +901,11 @@ export default function App() {
       const thumbCanvas = document.createElement('canvas');
       await renderCardToCanvas(thumbCanvas, state, 0.16);
       const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+      const defaultName = state.cardMode === 'new-year-2027' ? '2027 新年賀卡' : '未命名賀卡';
       const newDraft: SavedDraft = {
         id: `draft_${Date.now()}`,
-        name: state.headline.trim().slice(0, 14) || '未命名賀卡',
+        name: state.headline.trim().slice(0, 14) || defaultName,
+        mode: state.cardMode,
         savedAt: formatShortTime(new Date()),
         thumbnailDataUrl,
         state: {
@@ -508,7 +928,16 @@ export default function App() {
     (draft: SavedDraft) => {
       commitState(() => ({
         ...draft.state,
+        cardMode: draft.mode || draft.state.cardMode || 'christmas',
         aspectRatio: draft.state.aspectRatio === '3:4' ? '3:4' : '1:1',
+        artStyle: draft.state.artStyle || 'original',
+        scriptMode: draft.state.scriptMode === 'simplified' ? 'simplified' : 'traditional',
+        salutationSize:
+          typeof draft.state.salutationSize === 'number'
+            ? draft.state.salutationSize
+            : typeof draft.state.bodySize === 'number'
+            ? draft.state.bodySize
+            : 1,
         signature: {
           ...draft.state.signature,
           mode:
@@ -529,7 +958,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F5] text-[#151B18]">
       {/* Strictly 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 h-14 flex items-center justify-between gap-8 px-4 sm:px-6 bg-white/95 backdrop-blur-xs border-b border-[#E2E5E1]">
+      <header className="sticky top-0 z-30 h-14 flex items-center justify-between gap-3 sm:gap-8 px-3.5 sm:px-6 bg-white/95 backdrop-blur-xs border-b border-[#E2E5E1]">
         {/* Zone 1: Single-element brand wordmark */}
         <a
           href="#top"
@@ -537,7 +966,7 @@ export default function App() {
             e.preventDefault();
             setActiveTab('template');
           }}
-          className="text-lg font-semibold tracking-wide text-[#151B18] whitespace-nowrap shrink-0"
+          className="text-base sm:text-lg font-semibold tracking-wide text-[#151B18] whitespace-nowrap shrink-0"
           style={{ fontFamily: 'var(--font-display)' }}
         >
           歲末卡片工坊
@@ -550,7 +979,8 @@ export default function App() {
         >
           {NAV_TABS.map((tab, idx) => {
             const active = activeTab === tab.id;
-            const completed = idx < currentStepIndex;
+            const isSkippable = isChairmanCard && (tab.id === 'greeting' || tab.id === 'text');
+            const completed = !isSkippable && idx < currentStepIndex;
             return (
               <React.Fragment key={tab.id}>
                 {idx > 0 && (
@@ -561,11 +991,14 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => goToTab(tab.id)}
+                  onClick={() => (tab.id === 'share' ? guideToShare(false) : goToTab(tab.id))}
                   aria-current={active ? 'step' : undefined}
+                  title={isSkippable ? '董事長落詞版已內嵌文字，可略過此步驟' : undefined}
                   className={`py-1 px-1 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
                     active
                       ? 'text-[#8E1F2A] border-[#8E1F2A] font-semibold'
+                      : isSkippable
+                      ? 'text-[#9AA29C] border-transparent hover:text-[#4A524C] opacity-70'
                       : completed
                       ? 'text-[#1B3B2F] border-transparent hover:text-[#151B18]'
                       : 'text-[#6A736D] border-transparent hover:text-[#151B18]'
@@ -575,6 +1008,8 @@ export default function App() {
                     className={`w-4 h-4 rounded-full text-[10px] font-semibold tabular-nums inline-flex items-center justify-center shrink-0 ${
                       active
                         ? 'bg-[#8E1F2A] text-white'
+                        : isSkippable
+                        ? 'bg-[#ECEFE9] text-[#9AA29C]'
                         : completed
                         ? 'bg-[#1B3B2F] text-white'
                         : 'bg-[#E6EAE4] text-[#5C645E]'
@@ -594,8 +1029,8 @@ export default function App() {
           <button
             type="button"
             disabled={exporting}
-            onClick={() => triggerDownload('jpeg', 1)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => triggerDownload(exportFormat, 1)}
+            className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{exporting ? '匯出中' : '下載賀卡'}</span>
@@ -611,59 +1046,185 @@ export default function App() {
           fontsReady={fontsReady}
           canUndo={history.length > 0}
           drafts={drafts}
+          templates={allTemplates}
+          hiddenDefaultCount={hiddenTemplateIds.length}
+          isChairmanCard={isChairmanCard}
+          onModeChange={handleModeChange}
+          onGoToShare={() => guideToShare(true)}
           onUndo={handleUndo}
           onResetLayout={handleResetLayout}
           onRatioChange={handleRatioChange}
+          onArtStyleChange={handleArtStyleChange}
+          onToggleScript={handleToggleScript}
           onSelectTemplate={handleSelectTemplate}
+          onOpenUploadDefault={() => handleOpenUploadDefault()}
+          onDeleteTemplate={handleDeleteTemplate}
+          onRestoreDefaults={handleRestoreDefaults}
           onUpdatePosition={handleUpdatePosition}
           onSaveDraft={handleSaveDraft}
           onLoadDraft={handleLoadDraft}
           onDeleteDraft={handleDeleteDraft}
+          onCanvasRendered={syncMiniPreview}
         />
 
         {/* Right Inspector Sidebar */}
-        <aside className="w-full lg:w-[420px] xl:w-[448px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E2E5E1] flex flex-col lg:h-[calc(100vh-3.5rem)] lg:sticky lg:top-14">
-          {/* Clean Segmented Tab Bar */}
-          <div
-            className="grid grid-cols-4 border-b border-[#E2E5E1] bg-white shrink-0"
-            role="tablist"
-            aria-label="賀卡編輯面板"
-          >
-            {NAV_TABS.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => goToTab(tab.id)}
-                  className={`py-2.5 px-1 flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap border-b-2 cursor-pointer ${
-                    active
-                      ? 'text-[#8E1F2A] border-[#8E1F2A] bg-[#FAFBF9]'
-                      : 'text-[#5C645E] border-transparent hover:text-[#151B18]'
-                  }`}
-                >
-                  <span className="text-[10px] tracking-wide opacity-70">{tab.step}</span>
-                  <span className="text-xs font-medium">{tab.label}</span>
-                </button>
-              );
-            })}
+        <aside
+          ref={asideRef}
+          className={`scroll-mt-14 w-full lg:w-[420px] xl:w-[448px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l flex flex-col lg:h-[calc(100vh-3.5rem)] lg:sticky lg:top-14 transition-shadow duration-300 ${
+            highlightShare
+              ? 'border-[#8E1F2A] ring-2 ring-inset ring-[#8E1F2A]/30'
+              : 'border-[#E2E5E1]'
+          }`}
+        >
+          {/* Sticky Tab Bar + Narrow-viewport Live Mini-preview */}
+          <div className="sticky top-14 z-20 lg:static shrink-0 bg-white/95 backdrop-blur-xs">
+            <div
+              className="grid grid-cols-4 border-b border-[#E2E5E1]"
+              role="tablist"
+              aria-label="賀卡編輯面板"
+            >
+              {NAV_TABS.map((tab) => {
+                const active = activeTab === tab.id;
+                const isSkippable = isChairmanCard && (tab.id === 'greeting' || tab.id === 'text');
+                const shortLabel =
+                  tab.label === '加上個人簽名'
+                    ? '個人簽名'
+                    : tab.label === '下載與分享'
+                    ? '下載分享'
+                    : tab.label;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => (tab.id === 'share' ? guideToShare(false) : goToTab(tab.id))}
+                    className={`py-2.5 px-1 flex flex-col items-center justify-center gap-0.5 transition-colors whitespace-nowrap border-b-2 cursor-pointer ${
+                      active
+                        ? 'text-[#8E1F2A] border-[#8E1F2A] bg-[#FAFBF9]'
+                        : isSkippable
+                        ? 'text-[#9AA29C] border-transparent hover:text-[#4A524C]'
+                        : 'text-[#5C645E] border-transparent hover:text-[#151B18]'
+                    }`}
+                  >
+                    <span className="text-[10px] tracking-wide opacity-70">
+                      {isSkippable ? `${tab.step} 可略過` : tab.step}
+                    </span>
+                    <span className="text-[11px] sm:text-xs font-medium">
+                      <span className="sm:hidden">{shortLabel}</span>
+                      <span className="hidden sm:inline">{tab.label}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Narrow-viewport live mini-preview for Step 2 & Step 3 */}
+            {(activeTab === 'greeting' || activeTab === 'text') && (
+              <div className="lg:hidden border-b border-[#E2E5E1] bg-[#F4F5F2]/95 px-3.5 py-2">
+                {miniPreviewOpen ? (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                      className="shrink-0 rounded-[4px] overflow-hidden border border-[#D4D8D2] shadow-xs cursor-pointer"
+                      style={{
+                        height: '84px',
+                        aspectRatio: state.aspectRatio === '3:4' ? '3 / 4' : '1 / 1',
+                      }}
+                      title="回到頂部檢視大圖"
+                      aria-label="回到頂部檢視完整賀卡預覽"
+                    >
+                      <canvas ref={miniCanvasRef} className="block w-full h-full" />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-[#151B18]">
+                        <Eye className="w-3.5 h-3.5 text-[#8E1F2A] shrink-0" />
+                        <span>即時預覽</span>
+                      </div>
+                      <p className="text-[11px] leading-snug text-[#646D67]">
+                        修改文字與樣式會立即反映。點左側縮圖可回頂部檢視大圖。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMiniPreviewOpen(false)}
+                      className="inline-flex items-center gap-0.5 px-2 py-1.5 text-[11px] font-medium text-[#4A524C] hover:text-[#151B18] bg-white border border-[#DCE0DA] rounded-md shrink-0 cursor-pointer"
+                      aria-label="收合即時預覽"
+                    >
+                      <span>收合</span>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setMiniPreviewOpen(true)}
+                    className="w-full flex items-center justify-between text-xs font-medium text-[#4A524C] hover:text-[#151B18] py-0.5 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Eye className="w-3.5 h-3.5 text-[#8E1F2A]" />
+                      <span>展開即時預覽</span>
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Scrollable Panel Content */}
           <div
             ref={panelScrollRef}
-            className="flex-1 overflow-y-auto studio-scroll p-5 sm:p-6"
+            className="flex-1 overflow-y-auto studio-scroll p-4 sm:p-6 pb-8 lg:pb-6"
           >
+            {isChairmanCard && (activeTab === 'greeting' || activeTab === 'text') && (
+              <div className="mb-5 p-3.5 rounded-md border border-[#8E1F2A]/25 bg-[#8E1F2A]/5 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#8E1F2A] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-[#151B18]">
+                      已選用董事長落詞版（免編輯文字）
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-[#5C645E]">
+                      此底稿已內嵌完整賀詞與落款，無須填寫 Step 2 或 Step 3，可直接前往 Step 4 下載與分享。
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => guideToShare(true)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] rounded-md transition-colors cursor-pointer"
+                  >
+                    <span>前往 Step 4 下載與分享</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToTab('template')}
+                    className="px-2.5 py-1.5 text-xs font-medium text-[#4A524C] hover:text-[#151B18] bg-white border border-[#DCE0DA] rounded-md transition-colors cursor-pointer"
+                  >
+                    改選無字版
+                  </button>
+                </div>
+              </div>
+            )}
+
             {activeTab === 'template' && (
               <TemplatePanel
                 state={state}
+                templates={allTemplates}
+                hiddenDefaultCount={hiddenTemplateIds.length}
+                onModeChange={handleModeChange}
                 onSelectTemplate={handleSelectTemplate}
                 onUploadCustomImage={handleUploadCustomImage}
                 onClearCustomImage={handleClearCustomImage}
+                onOpenUploadDefault={handleOpenUploadDefault}
+                onDeleteTemplate={handleDeleteTemplate}
+                onRestoreDefaults={handleRestoreDefaults}
                 onPatch={handlePatch}
-                onGoToShare={() => goToTab('share')}
+                onGoToShare={() => guideToShare(true)}
               />
             )}
 
@@ -672,7 +1233,7 @@ export default function App() {
                 state={state}
                 onApplyPreset={handleApplyPreset}
                 onApplyPartial={handlePatch}
-                onGoToShare={() => goToTab('share')}
+                onGoToShare={() => guideToShare(true)}
               />
             )}
 
@@ -688,6 +1249,10 @@ export default function App() {
               <SharePanel
                 state={state}
                 exporting={exporting}
+                format={exportFormat}
+                onFormatChange={setExportFormat}
+                isChairmanCard={isChairmanCard}
+                onGoToTemplate={() => goToTab('template')}
                 onDownload={triggerDownload}
                 onCopyImage={handleCopyImage}
                 onNativeShare={handleNativeShare}
@@ -696,8 +1261,17 @@ export default function App() {
           </div>
 
           {/* Guided Step-by-Step Footer Bar */}
-          <div className="shrink-0 border-t border-[#E2E5E1] bg-[#FAFBF9] px-5 py-3 flex items-center justify-between gap-3">
-            {prevStep ? (
+          <div className="sticky bottom-0 z-20 lg:static shrink-0 border-t border-[#E2E5E1] bg-[#FAFBF9]/95 backdrop-blur-xs px-3.5 sm:px-5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] lg:py-3 flex items-center justify-between gap-2 sm:gap-3">
+            {isChairmanCard && activeTab === 'share' ? (
+              <button
+                type="button"
+                onClick={() => goToTab('template')}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-[#4A524C] hover:text-[#151B18] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>重選底稿</span>
+              </button>
+            ) : prevStep ? (
               <button
                 type="button"
                 onClick={() => goToTab(prevStep.id)}
@@ -711,13 +1285,24 @@ export default function App() {
             )}
 
             <span className="text-[11px] text-[#767F79] tabular-nums whitespace-nowrap">
-              {currentStepIndex + 1} / {NAV_TABS.length}
+              {isChairmanCard && activeTab === 'share'
+                ? '已就緒'
+                : `${currentStepIndex + 1} / ${NAV_TABS.length}`}
             </span>
 
-            {nextStep ? (
+            {isChairmanCard && activeTab !== 'share' ? (
               <button
                 type="button"
-                onClick={() => goToTab(nextStep.id)}
+                onClick={() => guideToShare(true)}
+                className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>前往 Step 4 下載分享</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            ) : nextStep ? (
+              <button
+                type="button"
+                onClick={() => (nextStep.id === 'share' ? guideToShare(false) : goToTab(nextStep.id))}
                 className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-[#151B18] hover:bg-[#8E1F2A] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>
@@ -729,22 +1314,32 @@ export default function App() {
               <button
                 type="button"
                 disabled={exporting}
-                onClick={() => triggerDownload('jpeg', 1)}
+                onClick={() => triggerDownload(exportFormat, 1)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#8E1F2A] hover:bg-[#741822] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>下載 JPG</span>
+                <span>{exportFormat === 'png' ? '下載 PNG' : '下載 JPG'}</span>
               </button>
             )}
           </div>
         </aside>
       </main>
 
+      {/* Upload Custom Default Template Modal */}
+      <UploadDefaultModal
+        open={uploadDefaultModal.open}
+        defaultMode={state.cardMode}
+        initialImageUrl={uploadDefaultModal.initialImageUrl}
+        initialFileName={uploadDefaultModal.initialFileName}
+        onClose={() => setUploadDefaultModal({ open: false })}
+        onSave={handleSaveCustomTemplate}
+      />
+
       {/* Subtle transient feedback toast */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 bg-[#151B18] text-white text-xs font-medium rounded-md shadow-lg whitespace-nowrap"
+          className="fixed bottom-16 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)] px-4 py-2.5 bg-[#151B18] text-white text-xs font-medium leading-relaxed text-center rounded-md shadow-lg"
         >
           {toast}
         </div>

@@ -8,9 +8,25 @@ export type TextAlignMode = 'left' | 'center' | 'right';
 
 export type SignatureMode = 'typed' | 'image';
 
+export type CardMode = 'christmas' | 'new-year-2027';
+
 export type GreetingCategory = 'all' | 'family' | 'business' | 'playful' | 'english';
 
+export type NewYearGreetingCategory = 'all' | 'ny-business' | 'ny-family' | 'ny-tech';
+
 export type EditorTab = 'template' | 'greeting' | 'text' | 'share';
+
+export type ArtStyleId = 'original' | 'watercolor' | 'hand-drawn' | 'ukiyo-e' | 'storybook';
+
+export type ScriptMode = 'traditional' | 'simplified';
+
+export const ART_STYLE_OPTIONS: { id: ArtStyleId; label: string }[] = [
+  { id: 'original', label: '原圖' },
+  { id: 'watercolor', label: '水彩' },
+  { id: 'hand-drawn', label: '手繪' },
+  { id: 'ukiyo-e', label: '浮世繪' },
+  { id: 'storybook', label: '童書' },
+];
 
 export interface CropInset {
   top: number;
@@ -19,8 +35,26 @@ export interface CropInset {
   left: number;
 }
 
+export interface EmbeddedChairmanCopy {
+  lines: string[];
+  signature: string;
+  x: number;
+  y: number;
+  width: number;
+  color: string;
+  fontSizeScale?: number;
+  showIvoryBand?: boolean;
+}
+
+export interface BrandMarkConfig {
+  variant: 'corner-white' | 'ivory-band';
+  x: number;
+  y: number;
+}
+
 export interface CardTemplate {
   id: string;
+  mode?: CardMode; // defaults to 'christmas' when omitted
   name: string;
   styleTag: string;
   group?: 'official' | 'curated';
@@ -36,6 +70,14 @@ export interface CardTemplate {
   };
   /** Crop away surrounding studio table margin so exported card is full-bleed */
   cropInset?: CropInset;
+  /** Optional vector ARLITECH brand mark drawn on canvas (never overlaps date stamp) */
+  brandMark?: BrandMarkConfig;
+  /** Optional explicit normalized position for date stamp so it never collides with logo */
+  dateStampPos?: { x: number; y: number };
+  /** Contrast theme for the subtle date stamp pill backing (defaults to dark for dark cards) */
+  dateStampTheme?: 'dark' | 'light';
+  /** Optional vector-crisp embedded Chairman's greeting copy (for NY 2027 ready-to-share editions) */
+  embeddedChairmanCopy?: EmbeddedChairmanCopy;
   isDark: boolean;
   hasEmbeddedHeadline?: boolean;
   hasEmbeddedSignature?: boolean;
@@ -60,7 +102,8 @@ export interface CardTemplate {
 
 export interface GreetingPreset {
   id: string;
-  category: Exclude<GreetingCategory, 'all'>;
+  mode?: CardMode; // defaults to 'christmas' when omitted
+  category: Exclude<GreetingCategory, 'all'> | Exclude<NewYearGreetingCategory, 'all'>;
   categoryLabel: string;
   title: string;
   salutation: string;
@@ -80,6 +123,7 @@ export interface SignatureData {
 }
 
 export interface CardState {
+  cardMode: CardMode;
   templateId: string;
   customImageUrl: string | null;
   customImageName: string | null;
@@ -89,6 +133,8 @@ export interface CardState {
   overlayTint: 'dark' | 'light';
   aspectRatio: AspectRatioId;
   frameStyle: FrameStyleId;
+  artStyle: ArtStyleId;
+  scriptMode: ScriptMode;
 
   salutation: string;
   headline: string;
@@ -98,6 +144,7 @@ export interface CardState {
   textAlign: TextAlignMode;
   textColor: string;
   accentColor: string;
+  salutationSize: number; // scale multiplier 0.65..1.6
   headlineSize: number; // scale multiplier 0.6..1.6
   bodySize: number; // scale multiplier 0.65..1.5
   lineHeight: number; // 1.3..2.2
@@ -117,6 +164,7 @@ export interface CardState {
 export interface SavedDraft {
   id: string;
   name: string;
+  mode?: CardMode;
   savedAt: string;
   thumbnailDataUrl?: string;
   state: CardState;
@@ -207,16 +255,18 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/_____1__0_ce623749.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.73, y: 0.87 },
+    dateStampTheme: 'dark',
     isDark: true,
     hasEmbeddedHeadline: false,
     defaultShowDateStamp: false,
-    defaultHeadlineSize: 0.64,
-    defaultBodySize: 0.78,
-    defaultLineHeight: 1.46,
-    defaultSigScale: 0.8,
-    defaultSigColor: '#E5C77E',
+    defaultHeadlineSize: 0.7,
+    defaultBodySize: 0.85,
+    defaultLineHeight: 1.5,
+    defaultSigScale: 0.95,
+    defaultSigColor: '#F5DA8E',
     defaultTextShadow: true,
-    defaultTextColor: '#E5C77E',
+    defaultTextColor: '#F5DA8E',
     defaultAccentColor: '#E5C77E',
     defaultFrame: 'none',
     defaultAlign: 'center',
@@ -235,16 +285,18 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/_____2__0_84b7ad8c.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.43, y: 0.695 },
+    dateStampTheme: 'dark',
     isDark: true,
     hasEmbeddedHeadline: false,
     defaultShowDateStamp: false,
     defaultHeadlineSize: 0.76,
     defaultBodySize: 0.86,
     defaultLineHeight: 1.54,
-    defaultSigScale: 0.88,
-    defaultSigColor: '#E8C96D',
+    defaultSigScale: 0.92,
+    defaultSigColor: '#F3D680',
     defaultTextShadow: true,
-    defaultTextColor: '#E8C96D',
+    defaultTextColor: '#F3D680',
     defaultAccentColor: '#E8C96D',
     defaultFrame: 'none',
     defaultAlign: 'center',
@@ -263,13 +315,15 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/_____4__0_f647181b.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.18, y: 0.17 },
+    dateStampTheme: 'dark',
     isDark: false,
     hasEmbeddedHeadline: false,
     defaultShowDateStamp: false,
-    defaultHeadlineSize: 0.56,
-    defaultBodySize: 0.72,
-    defaultLineHeight: 1.38,
-    defaultSigScale: 0.74,
+    defaultHeadlineSize: 0.6,
+    defaultBodySize: 0.75,
+    defaultLineHeight: 1.4,
+    defaultSigScale: 0.8,
     defaultSigColor: '#0E5B6B',
     defaultTextShadow: false,
     defaultTextColor: '#2C261B',
@@ -292,13 +346,15 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/_____3__0_addebd0f.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.18, y: 0.17 },
+    dateStampTheme: 'dark',
     isDark: false,
     hasEmbeddedHeadline: false,
     defaultShowDateStamp: false,
-    defaultHeadlineSize: 0.56,
-    defaultBodySize: 0.72,
-    defaultLineHeight: 1.38,
-    defaultSigScale: 0.74,
+    defaultHeadlineSize: 0.6,
+    defaultBodySize: 0.75,
+    defaultLineHeight: 1.4,
+    defaultSigScale: 0.8,
     defaultSigColor: '#8E1F2A',
     defaultTextShadow: false,
     defaultTextColor: '#2C221E',
@@ -321,6 +377,8 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/________1__0_c28e2f96.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.43, y: 0.71 },
+    dateStampTheme: 'dark',
     isDark: true,
     hasEmbeddedHeadline: true,
     hasEmbeddedSignature: true,
@@ -346,6 +404,8 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/________2__b004e486.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.73, y: 0.87 },
+    dateStampTheme: 'dark',
     isDark: true,
     hasEmbeddedHeadline: true,
     hasEmbeddedSignature: true,
@@ -371,6 +431,8 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     recommendedRatio: '1:1',
     imageUrl: '/assets/aistudio/________3__0_829472c5.jpg',
     cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    dateStampPos: { x: 0.18, y: 0.17 },
+    dateStampTheme: 'dark',
     isDark: false,
     hasEmbeddedHeadline: true,
     hasEmbeddedSignature: true,
@@ -547,6 +609,264 @@ export const DEFAULT_TEMPLATES: CardTemplate[] = [
     defaultTextWidth: 0.72,
     defaultOverlay: 0,
   },
+  // ==== 2027 New Year ARLITECH Official Collection (4 Blank + 3 Chairman Editions) ====
+  {
+    id: 'ny-circuit-fireworks',
+    mode: 'new-year-2027',
+    name: '電路煙火',
+    styleTag: '今展官方 · 1:1 午夜藍金',
+    group: 'official',
+    officialVariant: 'blank',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_circuit_fireworks_1798690063582.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'corner-white', x: 0.79, y: 0.895 },
+    dateStampPos: { x: 0.72, y: 0.755 },
+    isDark: true,
+    hasEmbeddedHeadline: false,
+    defaultShowDateStamp: true,
+    defaultHeadlineSize: 0.72,
+    defaultBodySize: 0.82,
+    defaultLineHeight: 1.5,
+    defaultSigScale: 0.84,
+    defaultSigColor: '#E8C96D',
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.72,
+    defaultTextY: 0.41,
+    defaultSigX: 0.72,
+    defaultSigY: 0.615,
+    defaultTextWidth: 0.44,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-golden-clouds',
+    mode: 'new-year-2027',
+    name: '金色祥雲與晶片',
+    styleTag: '今展官方 · 1:1 墨翡翠金',
+    group: 'official',
+    officialVariant: 'blank',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_golden_clouds_1798690064670.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'corner-white', x: 0.81, y: 0.095 },
+    dateStampPos: { x: 0.64, y: 0.675 },
+    isDark: true,
+    hasEmbeddedHeadline: false,
+    defaultShowDateStamp: true,
+    defaultHeadlineSize: 0.72,
+    defaultBodySize: 0.82,
+    defaultLineHeight: 1.5,
+    defaultSigScale: 0.84,
+    defaultSigColor: '#E8C96D',
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.64,
+    defaultTextY: 0.34,
+    defaultSigX: 0.64,
+    defaultSigY: 0.545,
+    defaultTextWidth: 0.48,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-lantern-fiber',
+    mode: 'new-year-2027',
+    name: '紅金燈籠與光纖',
+    styleTag: '今展官方 · 1:1 緋夜流金',
+    group: 'official',
+    officialVariant: 'blank',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_lantern_fiber_1798690065299.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'corner-white', x: 0.79, y: 0.895 },
+    dateStampPos: { x: 0.7, y: 0.755 },
+    isDark: true,
+    hasEmbeddedHeadline: false,
+    defaultShowDateStamp: true,
+    defaultHeadlineSize: 0.72,
+    defaultBodySize: 0.82,
+    defaultLineHeight: 1.5,
+    defaultSigScale: 0.84,
+    defaultSigColor: '#E8C96D',
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#E2C278',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.7,
+    defaultTextY: 0.41,
+    defaultSigX: 0.7,
+    defaultSigY: 0.615,
+    defaultTextWidth: 0.44,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-2027-traces',
+    mode: 'new-year-2027',
+    name: '2027 數字光雕',
+    styleTag: '今展官方 · 1:1 光雕藍金',
+    group: 'official',
+    officialVariant: 'blank',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_2027_traces_1798690066554.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'corner-white', x: 0.5, y: 0.925 },
+    dateStampPos: { x: 0.5, y: 0.845 },
+    isDark: true,
+    hasEmbeddedHeadline: false,
+    defaultShowDateStamp: true,
+    defaultHeadlineSize: 0.7,
+    defaultBodySize: 0.82,
+    defaultLineHeight: 1.48,
+    defaultSigScale: 0.82,
+    defaultSigColor: '#E8C96D',
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.5,
+    defaultTextY: 0.585,
+    defaultSigX: 0.5,
+    defaultSigY: 0.745,
+    defaultTextWidth: 0.68,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-circuit-fireworks-chairman',
+    mode: 'new-year-2027',
+    name: '電路煙火（落詞版）',
+    styleTag: '董事長落詞版 · 1:1 可直接分享',
+    group: 'official',
+    officialVariant: 'chairman',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_circuit_fireworks_1798690063582.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'ivory-band', x: 0.5, y: 0.925 },
+    dateStampPos: { x: 0.71, y: 0.79 },
+    embeddedChairmanCopy: {
+      lines: [
+        '敬愛的合作夥伴',
+        '感謝過去一年的攜手同行',
+        '2027 三陽開泰、財源廣進',
+        '敬祝 新年快樂，萬事如意！',
+      ],
+      signature: '王琴賢董事長敬賀',
+      x: 0.71,
+      y: 0.42,
+      width: 0.46,
+      color: '#EBD07E',
+      fontSizeScale: 0.92,
+      showIvoryBand: true,
+    },
+    isDark: true,
+    hasEmbeddedHeadline: true,
+    hasEmbeddedSignature: true,
+    defaultShowDateStamp: false,
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.71,
+    defaultTextY: 0.42,
+    defaultSigX: 0.71,
+    defaultSigY: 0.64,
+    defaultTextWidth: 0.46,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-golden-clouds-chairman',
+    mode: 'new-year-2027',
+    name: '金色祥雲（落詞版）',
+    styleTag: '董事長落詞版 · 1:1 可直接分享',
+    group: 'official',
+    officialVariant: 'chairman',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_golden_clouds_1798690064670.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'ivory-band', x: 0.5, y: 0.925 },
+    dateStampPos: { x: 0.63, y: 0.775 },
+    embeddedChairmanCopy: {
+      lines: [
+        '各位貴賓與好友',
+        '新歲啟程，光耀未來',
+        '願新的一年喜氣洋洋',
+        '闔府安康，諸事順遂！',
+      ],
+      signature: '王琴賢董事長敬賀',
+      x: 0.63,
+      y: 0.36,
+      width: 0.5,
+      color: '#EBD07E',
+      fontSizeScale: 0.95,
+      showIvoryBand: true,
+    },
+    isDark: true,
+    hasEmbeddedHeadline: true,
+    hasEmbeddedSignature: true,
+    defaultShowDateStamp: false,
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.63,
+    defaultTextY: 0.36,
+    defaultSigX: 0.63,
+    defaultSigY: 0.58,
+    defaultTextWidth: 0.5,
+    defaultOverlay: 0,
+  },
+  {
+    id: 'ny-2027-traces-chairman',
+    mode: 'new-year-2027',
+    name: '2027 光雕（落詞版）',
+    styleTag: '董事長落詞版 · 1:1 可直接分享',
+    group: 'official',
+    officialVariant: 'chairman',
+    recommendedRatio: '1:1',
+    imageUrl: '/src/assets/images/ny_2027_traces_1798690066554.jpg',
+    cropInset: { top: 0, right: 0, bottom: 0, left: 0 },
+    brandMark: { variant: 'ivory-band', x: 0.5, y: 0.925 },
+    dateStampPos: { x: 0.5, y: 0.815 },
+    embeddedChairmanCopy: {
+      lines: [
+        '致最珍貴的夥伴與同仁',
+        '以創新為光，以品質為基',
+        '與今展攜手共創高峰',
+        '恭賀新禧，歲歲平安！',
+      ],
+      signature: '王琴賢董事長敬賀',
+      x: 0.5,
+      y: 0.61,
+      width: 0.72,
+      color: '#EBD07E',
+      fontSizeScale: 0.92,
+      showIvoryBand: true,
+    },
+    isDark: true,
+    hasEmbeddedHeadline: true,
+    hasEmbeddedSignature: true,
+    defaultShowDateStamp: false,
+    defaultTextShadow: true,
+    defaultTextColor: '#E8C96D',
+    defaultAccentColor: '#D6B87A',
+    defaultFrame: 'none',
+    defaultAlign: 'center',
+    defaultTextX: 0.5,
+    defaultTextY: 0.61,
+    defaultSigX: 0.5,
+    defaultSigY: 0.75,
+    defaultTextWidth: 0.72,
+    defaultOverlay: 0,
+  },
 ];
 
 export const GREETING_CATEGORIES: { id: GreetingCategory; label: string }[] = [
@@ -686,9 +1006,174 @@ export const GREETING_PRESETS: GreetingPreset[] = [
   },
 ];
 
+export const NEW_YEAR_GREETING_CATEGORIES: { id: NewYearGreetingCategory; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'ny-business', label: '正式商務' },
+  { id: 'ny-family', label: '溫馨親友' },
+  { id: 'ny-tech', label: '科技感' },
+];
+
+// 2027 = 丁未羊年 (Year of the Sheep): strictly uses sheep idioms (三陽開泰 / 喜氣洋洋), zero horse idioms
+export const NEW_YEAR_GREETING_PRESETS: GreetingPreset[] = [
+  // 正式商務 (5)
+  {
+    id: 'ny-biz-1',
+    mode: 'new-year-2027',
+    category: 'ny-business',
+    categoryLabel: '正式商務',
+    title: '新年快樂，萬事如意',
+    salutation: '敬愛的合作夥伴，',
+    body: '感謝貴團隊過去一年的信任與支持，\n讓我們得以攜手再創里程碑。\n敬祝 2027 新年鴻圖大展、平安順遂。',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-biz-2',
+    mode: 'new-year-2027',
+    category: 'ny-business',
+    categoryLabel: '正式商務',
+    title: '2027，三陽開泰、財源廣進',
+    salutation: '尊敬的貴賓您好，',
+    body: '歲序更新，萬象啟明。\n值此丁未羊年新春之際，謹致上誠摯祝福，\n敬祝 事業長虹、吉星高照、闔府安康。',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-biz-3',
+    mode: 'new-year-2027',
+    category: 'ny-business',
+    categoryLabel: '正式商務',
+    title: '恭賀新禧，共創佳績',
+    salutation: '親愛的客戶您好，',
+    body: '感謝您一路以來的肯定與託付，\n新的一年我們將持續以專業與用心相伴，\n期盼與您攜手迎接豐收的 2027。',
+    fontPreset: 'clean-sans',
+  },
+  {
+    id: 'ny-biz-4',
+    mode: 'new-year-2027',
+    category: 'ny-business',
+    categoryLabel: '正式商務',
+    title: '喜氣洋洋，商祺順泰',
+    salutation: '敬愛的先進，',
+    body: '回首過去，感謝每段寶貴的並肩同行；\n展望新年，願與您再拓新局、共享榮耀。\n謹賀 2027 羊年大吉、業務蒸蒸日上。',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-biz-5',
+    mode: 'new-year-2027',
+    category: 'ny-business',
+    categoryLabel: '正式商務',
+    title: '新歲大吉，百業興隆',
+    salutation: '各位夥伴與長官，',
+    body: '感謝過去一整年的全力以赴與彼此扶持。\n2027 願我們保持默契與熱情，\n再締卓越，祝大家新春愉快、平安喜樂。',
+    fontPreset: 'clean-sans',
+  },
+  // 溫馨親友 (5)
+  {
+    id: 'ny-fam-1',
+    mode: 'new-year-2027',
+    category: 'ny-family',
+    categoryLabel: '溫馨親友',
+    title: '歲歲平安，年年有餘',
+    salutation: '親愛的家人，',
+    body: '不管新的一年有多忙碌，\n你們永遠是我最溫暖的歸處。\n願 2027 全家身體健康、笑聲不斷。',
+    fontPreset: 'handwritten',
+  },
+  {
+    id: 'ny-fam-2',
+    mode: 'new-year-2027',
+    category: 'ny-family',
+    categoryLabel: '溫馨親友',
+    title: '喜氣洋洋迎新年',
+    salutation: '親愛的朋友，',
+    body: '把舊年的疲憊輕輕放下，\n帶著好心情迎接閃閃發亮的 2027！\n祝你日子溫柔、荷包飽滿、每天都開心。',
+    fontPreset: 'handwritten',
+  },
+  {
+    id: 'ny-fam-3',
+    mode: 'new-year-2027',
+    category: 'ny-family',
+    categoryLabel: '溫馨親友',
+    title: '願新年勝舊年',
+    salutation: 'Dear 摯友，',
+    body: '謝謝你一直都在，讓平凡的日子多了許多光。\n願 2027 的每一天都有好事發生，\n平安順心，我們新的一年見！',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-fam-4',
+    mode: 'new-year-2027',
+    category: 'ny-family',
+    categoryLabel: '溫馨親友',
+    title: '團圓安暖，諸事圓滿',
+    salutation: '給遠方的你，',
+    body: '雖然隔著距離，但祝福從不遲到。\n願新歲的燈火點亮你的餐桌與笑容，\n祝 2027 三陽開泰、常樂常安。',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-fam-5',
+    mode: 'new-year-2027',
+    category: 'ny-family',
+    categoryLabel: '溫馨親友',
+    title: '平安喜樂，好事連連',
+    salutation: '嗨，好久不見，',
+    body: '願你在 2027 羊年裡健康自在、心想事成，\n想去的旅行都順利成行，\n想見的人都能如期重逢。',
+    fontPreset: 'handwritten',
+  },
+  // 科技感 (5) — 呼應 ARLITECH
+  {
+    id: 'ny-tech-1',
+    mode: 'new-year-2027',
+    category: 'ny-tech',
+    categoryLabel: '科技感',
+    title: '新歲啟程，創新無限',
+    salutation: '致前瞻同行的夥伴，',
+    body: '以精準工藝串聯世界，以創新能量驅動未來。\n2027 讓我們持續點亮無限可能，\n敬祝 新年快樂、領航新局。',
+    fontPreset: 'clean-sans',
+  },
+  {
+    id: 'ny-tech-2',
+    mode: 'new-year-2027',
+    category: 'ny-tech',
+    categoryLabel: '科技感',
+    title: 'See the Possibilities 2027',
+    salutation: '敬愛的技術與商業夥伴，',
+    body: '每一次微小的突破，都為未來築起更穩固的基石。\n感謝攜手前行，願 2027 動能滿格、\n再創產業新標竿，平安順遂。',
+    fontPreset: 'clean-sans',
+  },
+  {
+    id: 'ny-tech-3',
+    mode: 'new-year-2027',
+    category: 'ny-tech',
+    categoryLabel: '科技感',
+    title: '智啟新章，光耀未來',
+    salutation: '各位研發與專案夥伴，',
+    body: '在瞬息萬變的科技浪潮中，\n穩健與遠見是最閃亮的光束。\n祝 2027 靈感湧現、專案滿分、成果輝煌。',
+    fontPreset: 'editorial-serif',
+  },
+  {
+    id: 'ny-tech-4',
+    mode: 'new-year-2027',
+    category: 'ny-tech',
+    categoryLabel: '科技感',
+    title: '能量滿載，揚帆 2027',
+    salutation: 'Dear 夥伴，',
+    body: '切換至 2027 全新頻道，\n願你的效率穩定升級、好運低延遲抵達。\n新的一年喜氣洋洋，共赴下個高峰！',
+    fontPreset: 'clean-sans',
+  },
+  {
+    id: 'ny-tech-5',
+    mode: 'new-year-2027',
+    category: 'ny-tech',
+    categoryLabel: '科技感',
+    title: '精益求精，領先啟航',
+    salutation: '致所有信任今展的夥伴，',
+    body: '我們深信每一次穩定的訊號，都源自對品質的堅持。\n2027 三陽開泰，期盼與您共築更卓越的智慧未來。',
+    fontPreset: 'editorial-serif',
+  },
+];
+
 export function createInitialCardState(): CardState {
   const defaultTemplate = DEFAULT_TEMPLATES[0];
   return {
+    cardMode: 'christmas',
     templateId: defaultTemplate.id,
     customImageUrl: null,
     customImageName: null,
@@ -698,6 +1183,8 @@ export function createInitialCardState(): CardState {
     overlayTint: defaultTemplate.isDark ? 'dark' : 'light',
     aspectRatio: defaultTemplate.recommendedRatio,
     frameStyle: defaultTemplate.defaultFrame,
+    artStyle: 'original',
+    scriptMode: 'traditional',
 
     salutation: '親愛的合作夥伴',
     headline: defaultTemplate.hasEmbeddedHeadline ? '' : '聖誕快樂！',
@@ -707,6 +1194,7 @@ export function createInitialCardState(): CardState {
     textAlign: defaultTemplate.defaultAlign,
     textColor: defaultTemplate.defaultTextColor,
     accentColor: defaultTemplate.defaultAccentColor,
+    salutationSize: defaultTemplate.defaultBodySize ?? 1,
     headlineSize: defaultTemplate.defaultHeadlineSize ?? 1,
     bodySize: defaultTemplate.defaultBodySize ?? 1,
     lineHeight: defaultTemplate.defaultLineHeight ?? 1.75,

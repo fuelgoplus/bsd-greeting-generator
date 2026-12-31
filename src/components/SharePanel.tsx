@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Mail,
@@ -14,6 +15,10 @@ export type ExportFormat = 'png' | 'jpeg';
 interface SharePanelProps {
   state: CardState;
   exporting: boolean;
+  format: ExportFormat;
+  onFormatChange: (format: ExportFormat) => void;
+  isChairmanCard?: boolean;
+  onGoToTemplate?: () => void;
   onDownload: (format: ExportFormat, scale: number) => Promise<void>;
   onCopyImage: () => Promise<boolean>;
   onNativeShare: (format: ExportFormat, scale: number) => Promise<'shared' | 'unsupported' | 'cancelled'>;
@@ -22,11 +27,14 @@ interface SharePanelProps {
 export const SharePanel: React.FC<SharePanelProps> = ({
   state,
   exporting,
+  format,
+  onFormatChange,
+  isChairmanCard = false,
+  onGoToTemplate,
   onDownload,
   onCopyImage,
   onNativeShare,
 }) => {
-  const [format, setFormat] = useState<ExportFormat>('jpeg');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const scale = 1;
@@ -144,6 +152,31 @@ export const SharePanel: React.FC<SharePanelProps> = ({
     <div className="space-y-7">
       {/* Download Configuration */}
       <div className="space-y-4">
+        {isChairmanCard && (
+          <div className="p-3 rounded-md border border-[#1B3B2F]/20 bg-[#1B3B2F]/6 flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-[#1B3B2F] shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs font-semibold text-[#151B18]">
+                {state.cardMode === 'new-year-2027'
+                  ? '2027 新年董事長落詞版已就緒'
+                  : '董事長落詞版已就緒'}
+              </p>
+              <p className="text-[11px] leading-relaxed text-[#4A524C]">
+                卡片已內嵌完整賀詞與落款，可直接下載或分享圖檔至 LINE、WeChat、Email。
+              </p>
+              {onGoToTemplate && (
+                <button
+                  type="button"
+                  onClick={onGoToTemplate}
+                  className="text-[11px] font-medium text-[#8E1F2A] hover:underline underline-offset-2 cursor-pointer"
+                >
+                  切換其他底稿
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div>
           <h2 className="text-sm font-semibold text-[#151B18] mb-1">Step 4: 下載與分享</h2>
           <p className="text-xs text-[#646D67]">
@@ -156,7 +189,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
           <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#F0F2EE] rounded-md">
             <button
               type="button"
-              onClick={() => setFormat('jpeg')}
+              onClick={() => onFormatChange('jpeg')}
               className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                 format === 'jpeg'
                   ? 'bg-white text-[#151B18] shadow-xs'
@@ -167,7 +200,7 @@ export const SharePanel: React.FC<SharePanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setFormat('png')}
+              onClick={() => onFormatChange('png')}
               className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                 format === 'png'
                   ? 'bg-white text-[#151B18] shadow-xs'

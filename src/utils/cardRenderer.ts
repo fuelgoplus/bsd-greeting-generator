@@ -1,10 +1,13 @@
 import {
   ASPECT_RATIOS,
+  BrandMarkConfig,
   CardState,
   CardTemplate,
   DEFAULT_TEMPLATES,
+  EmbeddedChairmanCopy,
   FONT_PRESETS,
 } from '../data/presets';
+import { applyArtStyleToBackground } from './artStyleEngine';
 
 export interface HitBox {
   x: number; // canvas logical coords
@@ -20,6 +23,13 @@ export interface RenderResult {
 
 // Simple image cache to prevent re-decoding on every slider drag
 const imageCache = new Map<string, HTMLImageElement>();
+
+// Registry of user-saved default templates synced from App state
+let customTemplatesRegistry: CardTemplate[] = [];
+
+export function setCustomTemplatesRegistry(list: CardTemplate[]) {
+  customTemplatesRegistry = list;
+}
 
 export function loadImageCached(url: string): Promise<HTMLImageElement> {
   const existing = imageCache.get(url);
@@ -282,6 +292,214 @@ function drawFrameOverlay(
   ctx.restore();
 }
 
+/**
+ * Draws the geometric ARLITECH mark (dual-tone red + ink/white triangle "A" + bold wordmark)
+ * so New Year editions match the authentic official corporate greeting cards with razor clarity.
+ */
+function drawArlitechWordmark(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  height: number,
+  theme: 'light-on-dark' | 'dark-on-ivory',
+  showTagline = false
+) {
+  ctx.save();
+  const textFill = theme === 'light-on-dark' ? '#FFFFFF' : '#111413';
+  const redFill = '#D71920';
+  const fontSize = height * 0.88;
+  ctx.font = `800 ${fontSize}px "Plus Jakarta Sans", "Noto Sans TC", sans-serif`;
+  const restText = 'RLITECH';
+  const restW = ctx.measureText(restText).width;
+  const triW = height * 1.02;
+  const gap = height * 0.06;
+  const totalW = triW + gap + restW;
+
+  const startX = centerX - totalW / 2;
+  const wordCenterY = showTagline ? centerY - height * 0.28 : centerY;
+  const triTop = wordCenterY - height * 0.44;
+  const triBot = wordCenterY + height * 0.42;
+
+  // Main triangle "A" body
+  ctx.fillStyle = textFill;
+  ctx.beginPath();
+  ctx.moveTo(startX + triW * 0.52, triTop);
+  ctx.lineTo(startX + triW, triBot);
+  ctx.lineTo(startX, triBot);
+  ctx.closePath();
+  ctx.fill();
+
+  // Signature left crimson slash triangle inside "A"
+  ctx.fillStyle = redFill;
+  ctx.beginPath();
+  ctx.moveTo(startX + triW * 0.34, triTop + (triBot - triTop) * 0.32);
+  ctx.lineTo(startX + triW * 0.62, triBot);
+  ctx.lineTo(startX, triBot);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crisp subtle cutout notch at bottom center of A so it reads immediately as "A"
+  ctx.fillStyle = theme === 'light-on-dark' ? 'rgba(11, 25, 44, 0.22)' : '#F6F0E3';
+  ctx.beginPath();
+  ctx.moveTo(startX + triW * 0.55, triBot - (triBot - triTop) * 0.19);
+  ctx.lineTo(startX + triW * 0.69, triBot + 0.5);
+  ctx.lineTo(startX + triW * 0.46, triBot + 0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Wordmark "RLITECH"
+  ctx.fillStyle = textFill;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(restText, startX + triW + gap, wordCenterY + height * 0.03);
+
+  // Optional tagline matching official Chairman card ivory band
+  if (showTagline) {
+    const tagSize = Math.max(12, Math.round(height * 0.42));
+    ctx.font = `500 ${tagSize}px "Plus Jakarta Sans", "Noto Sans TC", sans-serif`;
+    const partA = 'See the ';
+    const partB = 'Possibilities';
+    const wA = ctx.measureText(partA).width;
+    const wB = ctx.measureText(partB).width;
+    const tagStartX = centerX - (wA + wB) / 2;
+    const tagY = wordCenterY + height * 0.86;
+    ctx.fillStyle = '#1D2220';
+    ctx.fillText(partA, tagStartX, tagY);
+    ctx.fillStyle = redFill;
+    ctx.fillText(partB, tagStartX + wA, tagY);
+  }
+
+  ctx.restore();
+}
+
+function drawBrandMark(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  brandMark: BrandMarkConfig
+) {
+  const baseUnit = Math.min(w, h);
+  if (brandMark.variant === 'ivory-band') {
+    const bandH = Math.round(h * 0.145);
+    const bandY = h - bandH;
+    const rulePad = Math.max(3, Math.round(bandH * 0.065));
+
+    ctx.save();
+    ctx.fillStyle = '#F6F0E3';
+    ctx.fillRect(0, bandY, w, bandH);
+
+    // Subtle brushed gold border rules at top & bottom of ivory band
+    ctx.strokeStyle = '#C9A860';
+    ctx.lineWidth = Math.max(1.5, baseUnit * 0.0022);
+    ctx.beginPath();
+    ctx.moveTo(0, bandY + rulePad);
+    ctx.lineTo(w, bandY + rulePad);
+    ctx.moveTo(0, h - rulePad);
+    ctx.lineTo(w, h - rulePad);
+    ctx.stroke();
+
+    drawArlitechWordmark(
+      ctx,
+      w * 0.5,
+      bandY + bandH * 0.49,
+      bandH * 0.36,
+      'dark-on-ivory',
+      true
+    );
+    ctx.restore();
+  } else {
+    const markH = Math.max(20, baseUnit * 0.042);
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 2;
+    drawArlitechWordmark(ctx, brandMark.x * w, brandMark.y * h, markH, 'light-on-dark', false);
+    ctx.restore();
+  }
+}
+
+function drawEmbeddedChairmanCopy(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  copy: EmbeddedChairmanCopy
+) {
+  const baseUnit = Math.min(w, h);
+  const scaleFactor = copy.fontSizeScale ?? 1;
+  const linePx = Math.round(baseUnit * 0.039 * scaleFactor);
+  const sigPx = Math.round(baseUnit * 0.044 * scaleFactor);
+  const dividerGap = baseUnit * 0.034;
+
+  const anchorX = copy.x * w;
+  const maxAllowedW = copy.width * w;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = copy.color;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetY = 2;
+
+  // Auto-fit lines slightly if container narrows on 3:4 portrait
+  ctx.font = `600 ${linePx}px "Noto Serif TC", "Playfair Display", Georgia, serif`;
+  let longest = 0;
+  for (const line of copy.lines) {
+    longest = Math.max(longest, ctx.measureText(line).width);
+  }
+  const fitRatio = longest > maxAllowedW ? maxAllowedW / longest : 1;
+  const fittedLinePx = Math.max(18, Math.round(linePx * fitRatio));
+  const fittedLineH = fittedLinePx * 1.5;
+  const fittedSigPx = Math.max(20, Math.round(sigPx * fitRatio));
+
+  const bodyBlockH = copy.lines.length * fittedLineH;
+  const totalH = bodyBlockH + dividerGap + fittedSigPx;
+  let cursorY = copy.y * h - totalH / 2 + fittedLineH / 2;
+
+  ctx.font = `600 ${fittedLinePx}px "Noto Serif TC", "Playfair Display", Georgia, serif`;
+  for (const line of copy.lines) {
+    ctx.fillText(line, anchorX, cursorY);
+    cursorY += fittedLineH;
+  }
+
+  // Delicate gold ornament rule between greeting lines & Chairman signature
+  const ruleY = cursorY - fittedLineH / 2 + dividerGap * 0.36;
+  const ruleW = Math.min(maxAllowedW * 0.42, baseUnit * 0.16);
+  ctx.save();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = copy.color;
+  ctx.globalAlpha = 0.65;
+  ctx.lineWidth = Math.max(1.2, baseUnit * 0.0018);
+  ctx.beginPath();
+  ctx.moveTo(anchorX - ruleW / 2, ruleY);
+  ctx.lineTo(anchorX + ruleW / 2, ruleY);
+  ctx.stroke();
+  // Small center diamond accent
+  const d = Math.max(3, baseUnit * 0.0045);
+  ctx.fillStyle = copy.color;
+  ctx.beginPath();
+  ctx.moveTo(anchorX, ruleY - d);
+  ctx.lineTo(anchorX + d, ruleY);
+  ctx.lineTo(anchorX, ruleY + d);
+  ctx.lineTo(anchorX - d, ruleY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Official Chairman's signature line
+  ctx.font = `700 ${fittedSigPx}px "Noto Serif TC", "Playfair Display", Georgia, serif`;
+  const sigY = ruleY + dividerGap * 0.56 + fittedSigPx * 0.4;
+  if ('letterSpacing' in ctx) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.06em';
+  }
+  ctx.fillText(copy.signature, anchorX, sigY);
+  if ('letterSpacing' in ctx) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0px';
+  }
+
+  ctx.restore();
+}
+
 function drawCroppedCoverImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
@@ -399,45 +617,68 @@ export async function renderCardToCanvas(
   ctx.clearRect(0, 0, logicalW, logicalH);
 
   const tpl =
-    DEFAULT_TEMPLATES.find((t) => t.id === state.templateId) || DEFAULT_TEMPLATES[0];
+    [...DEFAULT_TEMPLATES, ...customTemplatesRegistry].find(
+      (t) => t.id === state.templateId
+    ) || DEFAULT_TEMPLATES[0];
 
-  // 1. Background image or procedural cotton paper
-  if (state.customImageUrl) {
-    try {
-      const img = await loadImageCached(state.customImageUrl);
-      drawCroppedCoverImage(
-        ctx,
-        img,
-        0,
-        0,
-        logicalW,
-        logicalH,
-        state.customImageFit,
-        undefined,
-        state.customImageBlur
-      );
-    } catch {
-      drawPaperTemplate(ctx, logicalW, logicalH, tpl);
+  // 1. Background image or procedural cotton paper (+ optional free artistic style filter)
+  const artStyle = state.artStyle || 'original';
+  const drawBgTo = async (targetCtx: CanvasRenderingContext2D) => {
+    if (state.customImageUrl) {
+      try {
+        const img = await loadImageCached(state.customImageUrl);
+        drawCroppedCoverImage(
+          targetCtx,
+          img,
+          0,
+          0,
+          logicalW,
+          logicalH,
+          state.customImageFit,
+          undefined,
+          state.customImageBlur
+        );
+      } catch {
+        drawPaperTemplate(targetCtx, logicalW, logicalH, tpl);
+      }
+    } else if (tpl.imageUrl) {
+      try {
+        const img = await loadImageCached(tpl.imageUrl);
+        drawCroppedCoverImage(
+          targetCtx,
+          img,
+          0,
+          0,
+          logicalW,
+          logicalH,
+          'cover',
+          tpl.cropInset,
+          state.customImageBlur
+        );
+      } catch {
+        drawPaperTemplate(targetCtx, logicalW, logicalH, tpl);
+      }
+    } else {
+      drawPaperTemplate(targetCtx, logicalW, logicalH, tpl);
     }
-  } else if (tpl.imageUrl) {
-    try {
-      const img = await loadImageCached(tpl.imageUrl);
-      drawCroppedCoverImage(
-        ctx,
-        img,
-        0,
-        0,
-        logicalW,
-        logicalH,
-        'cover',
-        tpl.cropInset,
-        state.customImageBlur
-      );
-    } catch {
-      drawPaperTemplate(ctx, logicalW, logicalH, tpl);
-    }
+  };
+
+  if (artStyle === 'original') {
+    await drawBgTo(ctx);
   } else {
-    drawPaperTemplate(ctx, logicalW, logicalH, tpl);
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.width = logicalW;
+    bgCanvas.height = logicalH;
+    const bgCtx = bgCanvas.getContext('2d');
+    if (bgCtx) {
+      await drawBgTo(bgCtx);
+      const cacheKey = state.customImageUrl
+        ? `custom:${state.customImageName || ''}:${state.customImageUrl.slice(0, 64)}:${state.customImageFit}`
+        : `tpl:${tpl.id}`;
+      applyArtStyleToBackground(ctx, bgCanvas, artStyle, cacheKey, logicalW, logicalH);
+    } else {
+      await drawBgTo(ctx);
+    }
   }
 
   // 2. Scrim overlay for legibility
@@ -459,15 +700,23 @@ export async function renderCardToCanvas(
     state.textColor
   );
 
+  // 3b. Official vector ARLITECH brand mark & optional embedded Chairman greeting (2027 New Year editions)
+  if (!state.customImageUrl && tpl.brandMark) {
+    drawBrandMark(ctx, logicalW, logicalH, tpl.brandMark);
+  }
+  if (!state.customImageUrl && tpl.embeddedChairmanCopy) {
+    drawEmbeddedChairmanCopy(ctx, logicalW, logicalH, tpl.embeddedChairmanCopy);
+  }
+
   // 4. Typography setup
   const fontPreset =
     FONT_PRESETS.find((f) => f.id === state.fontPreset) || FONT_PRESETS[0];
 
   const baseUnit = Math.min(logicalW, logicalH);
-  const salutationPx = Math.round(baseUnit * 0.029 * state.bodySize);
+  const salutationPx = Math.round(baseUnit * 0.036 * (state.salutationSize ?? state.bodySize));
   const headlinePx = Math.round(baseUnit * 0.068 * state.headlineSize);
-  const bodyPx = Math.round(baseUnit * 0.03 * state.bodySize);
-  const datePx = Math.round(baseUnit * 0.022);
+  const bodyPx = Math.round(baseUnit * 0.031 * state.bodySize);
+  const datePx = Math.round(baseUnit * 0.024);
 
   const blockMaxW = state.customImageUrl
     ? logicalW * 0.72
@@ -551,18 +800,18 @@ export async function renderCardToCanvas(
   ctx.textAlign = state.textAlign;
   ctx.textBaseline = 'top';
   if (state.textShadow) {
-    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.6)';
-    ctx.shadowBlur = 12;
+    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.68)' : 'rgba(255,255,255,0.72)';
+    ctx.shadowBlur = 14;
     ctx.shadowOffsetY = 2;
   }
 
   let cursorY = contentCenterY - totalTextH / 2;
 
-  // Salutation
+  // Salutation (higher opacity & crisp weight for strong legibility)
   if (salutationLines.length > 0) {
-    ctx.font = `400 ${salutationPx}px ${fontPreset.bodyFamily}`;
+    ctx.font = `600 ${salutationPx}px ${fontPreset.bodyFamily}`;
     ctx.fillStyle = state.textColor;
-    ctx.globalAlpha = 0.88;
+    ctx.globalAlpha = 0.98;
     for (const line of salutationLines) {
       ctx.fillText(line, drawAnchorX, cursorY);
       cursorY += salLineH;
@@ -634,8 +883,9 @@ export async function renderCardToCanvas(
 
   ctx.save();
   if (state.textShadow) {
-    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.4)' : 'rgba(255,255,255,0.5)';
-    ctx.shadowBlur = 8;
+    ctx.shadowColor = tpl.isDark ? 'rgba(0,0,0,0.68)' : 'rgba(255,255,255,0.65)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 2;
   }
 
   const sigColor = state.signature.tintColor || state.textColor;
@@ -648,8 +898,8 @@ export async function renderCardToCanvas(
         state.signature.removeWhiteThreshold,
         undefined
       );
-      const maxSigW = baseUnit * 0.32 * sigScale;
-      const maxSigH = baseUnit * 0.16 * sigScale;
+      const maxSigW = baseUnit * 0.34 * sigScale;
+      const maxSigH = baseUnit * 0.17 * sigScale;
       const ratio = Math.min(maxSigW / (processed.width || 1), maxSigH / (processed.height || 1));
       sigW = processed.width * ratio;
       sigH = processed.height * ratio;
@@ -658,23 +908,23 @@ export async function renderCardToCanvas(
       // ignore
     }
   } else if (state.signature.typedName.trim()) {
-    const namePx = Math.round(baseUnit * 0.046 * sigScale);
-    const subPx = Math.round(baseUnit * 0.022 * sigScale);
+    const namePx = Math.round(baseUnit * 0.052 * sigScale);
+    const subPx = Math.round(baseUnit * 0.026 * sigScale);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    ctx.font = `600 ${namePx}px ${fontPreset.sigFamily}`;
+    ctx.font = `700 ${namePx}px ${fontPreset.sigFamily}`;
     const nameW = ctx.measureText(state.signature.typedName.trim()).width;
     ctx.fillStyle = sigColor;
 
     const hasSub = Boolean(state.signature.typedSubtitle.trim());
-    const nameY = hasSub ? sigCenterY - subPx * 0.65 : sigCenterY;
+    const nameY = hasSub ? sigCenterY - subPx * 0.68 : sigCenterY;
     ctx.fillText(state.signature.typedName.trim(), sigCenterX, nameY);
 
     let subW = 0;
     if (hasSub) {
-      ctx.font = `400 ${subPx}px ${fontPreset.bodyFamily}`;
-      ctx.globalAlpha = 0.72;
+      ctx.font = `500 ${subPx}px ${fontPreset.bodyFamily}`;
+      ctx.globalAlpha = 0.92;
       subW = ctx.measureText(state.signature.typedSubtitle.trim()).width;
       ctx.fillText(
         state.signature.typedSubtitle.trim(),
@@ -688,18 +938,72 @@ export async function renderCardToCanvas(
     sigH = hasSub ? namePx + subPx * 1.9 : namePx * 1.45;
   }
 
-  // Optional subtle date stamp directly below signature or bottom edge
+  // Optional crisp date stamp positioned safely away from ribbons/ARLITECH logo with translucent backing
   if (state.showDateStamp && state.dateStampText.trim()) {
+    const stampLabel = state.dateStampText.trim();
+    ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `400 ${datePx}px "Playfair Display", "Noto Serif TC", serif`;
-    ctx.fillStyle = state.accentColor;
-    ctx.globalAlpha = 0.85;
-    const stampY =
+    ctx.font = `500 ${datePx}px "Playfair Display", "Noto Serif TC", serif`;
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0.06em';
+    }
+    const labelW = ctx.measureText(stampLabel).width;
+    const padX = datePx * 0.72;
+    const padY = datePx * 0.36;
+    const pillW = labelW + padX * 2;
+    const pillH = datePx + padY * 2;
+
+    const defaultStampY =
       state.frameStyle === 'polaroid'
         ? logicalH - Math.min(logicalW, logicalH) * 0.055
         : logicalH - Math.min(logicalW, logicalH) * 0.088;
-    ctx.fillText(state.dateStampText.trim(), logicalW * 0.5, stampY);
+    const hasCustomPos = Boolean(!state.customImageUrl && tpl.dateStampPos);
+    const stampX = hasCustomPos && tpl.dateStampPos ? tpl.dateStampPos.x * logicalW : logicalW * 0.5;
+    let stampY = hasCustomPos && tpl.dateStampPos ? tpl.dateStampPos.y * logicalH : defaultStampY;
+
+    // Guarantee clearance above ivory band in both 1:1 and 3:4 exports
+    if (!state.customImageUrl && tpl.brandMark?.variant === 'ivory-band') {
+      const bandTop = logicalH * (1 - 0.145);
+      stampY = Math.min(stampY, bandTop - pillH * 0.75);
+    }
+
+    // Clamp cleanly inside canvas borders
+    const margin = baseUnit * 0.025;
+    const clampedX = Math.max(margin + pillW / 2, Math.min(logicalW - margin - pillW / 2, stampX));
+    const clampedY = Math.max(margin + pillH / 2, Math.min(logicalH - margin - pillH / 2, stampY));
+
+    const stampTheme = state.customImageUrl
+      ? state.overlayTint === 'light'
+        ? 'light'
+        : 'dark'
+      : tpl.dateStampTheme || (tpl.isDark ? 'dark' : 'light');
+
+    // Translucent rounded backing for guaranteed legibility over any artwork
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle =
+      stampTheme === 'dark'
+        ? 'rgba(10, 15, 22, 0.62)'
+        : 'rgba(252, 250, 245, 0.88)';
+    drawRoundedRect(ctx, clampedX - pillW / 2, clampedY - pillH / 2, pillW, pillH, pillH / 2);
+    ctx.fill();
+
+    ctx.strokeStyle =
+      stampTheme === 'dark'
+        ? 'rgba(232, 201, 109, 0.55)'
+        : 'rgba(27, 36, 32, 0.22)';
+    ctx.lineWidth = Math.max(1, baseUnit * 0.0014);
+    ctx.stroke();
+
+    ctx.fillStyle = stampTheme === 'dark' ? '#F8E7B2' : '#1B2420';
+    ctx.shadowColor = stampTheme === 'dark' ? 'rgba(0,0,0,0.45)' : 'transparent';
+    ctx.shadowBlur = 4;
+    ctx.globalAlpha = 1;
+    ctx.fillText(stampLabel, clampedX, clampedY + 1);
+    if ('letterSpacing' in ctx) {
+      (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0px';
+    }
+    ctx.restore();
   }
   ctx.restore();
 
